@@ -27,14 +27,39 @@ type CalendarFolder struct {
 	ChangeKey string `json:"change_key,omitempty"`
 	Name      string `json:"name"`
 	Primary   bool   `json:"primary"`
+	Deleted   bool   `json:"deleted"`
 }
 
-func (c *Client) ListCalendars(ctx context.Context) ([]CalendarFolder, error) {
+func (c *Client) ListCalendars(ctx context.Context, includeDeleted bool) ([]CalendarFolder, error) {
 	primary, err := c.getPrimaryCalendar(ctx)
 	if err != nil {
 		return nil, err
 	}
-	body := `<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>Default</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:FolderClass"/></t:AdditionalProperties></m:FolderShape><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>`
+	all, err := c.findCalendars(ctx, "msgfolderroot")
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := c.findCalendars(ctx, "deleteditems")
+	if err != nil {
+		return nil, err
+	}
+	deletedIDs := make(map[string]bool, len(deleted))
+	for _, folder := range deleted {
+		deletedIDs[folder.ID] = true
+	}
+	out := make([]CalendarFolder, 0, len(all))
+	for _, folder := range all {
+		folder.Primary = folder.ID == primary.ID
+		folder.Deleted = deletedIDs[folder.ID]
+		if !folder.Deleted || includeDeleted {
+			out = append(out, folder)
+		}
+	}
+	return out, nil
+}
+
+func (c *Client) findCalendars(ctx context.Context, parent string) ([]CalendarFolder, error) {
+	body := `<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>Default</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:FolderClass"/></t:AdditionalProperties></m:FolderShape><m:ParentFolderIds>` + folderXML(parent, parent) + `</m:ParentFolderIds></m:FindFolder>`
 	var result findCalendarsEnvelope
 	if err := c.do(ctx, "FindFolder", body, &result); err != nil {
 		return nil, err
@@ -45,7 +70,7 @@ func (c *Client) ListCalendars(ctx context.Context) ([]CalendarFolder, error) {
 	}
 	out := make([]CalendarFolder, 0, len(rm.RootFolder.Folders.Calendars))
 	for _, f := range rm.RootFolder.Folders.Calendars {
-		out = append(out, CalendarFolder{ID: f.ID.ID, ChangeKey: f.ID.ChangeKey, Name: f.Name, Primary: f.ID.ID == primary.ID})
+		out = append(out, CalendarFolder{ID: f.ID.ID, ChangeKey: f.ID.ChangeKey, Name: f.Name})
 	}
 	return out, nil
 }

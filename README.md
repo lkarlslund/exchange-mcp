@@ -7,7 +7,7 @@ Read tools are always available:
 - `search_mail` searches mail and returns metadata and previews.
 - `get_message` reads one message returned by a search.
 - `list_mail_folders` lists mailbox folders.
-- `list_calendars`, `search_events`, and `get_event` read calendars and events.
+- `list_calendars`, `search_events`, and `get_event` read calendars and events. `list_calendars` hides Deleted Items by default; pass `include_deleted: true` to include recoverable calendars marked with `deleted: true`.
 - `search_contacts` and `get_contact` read contacts.
 - `list_accounts` lists configured account aliases without exposing connection details.
 

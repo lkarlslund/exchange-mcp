@@ -8,7 +8,8 @@ import (
 )
 
 type CalendarAccountInput struct {
-	Account string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	Account        string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	IncludeDeleted bool   `json:"include_deleted,omitempty" jsonschema:"Include recoverable calendars from Deleted Items; defaults to false"`
 }
 
 type SearchEventsInput struct {
@@ -70,13 +71,13 @@ type EventOutput struct {
 
 func registerCalendarTools(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable bool) {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
-	mcp.AddTool(server, &mcp.Tool{Name: "list_calendars", Description: "List Exchange calendars", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "list_calendars", Description: "List active Exchange calendars, optionally including recoverable calendars from Deleted Items", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in CalendarAccountInput) (*mcp.CallToolResult, CalendarsOutput, error) {
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
 				return nil, CalendarsOutput{}, err
 			}
-			items, err := client.ListCalendars(ctx)
+			items, err := client.ListCalendars(ctx, in.IncludeDeleted)
 			return nil, CalendarsOutput{Account: account, Calendars: items}, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "search_events", Description: "List events in a time range", Annotations: readOnly},
