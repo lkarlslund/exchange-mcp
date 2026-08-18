@@ -1,4 +1,4 @@
 /exchange-mcp
-/.env
+.env
 *.log
 coverage.out

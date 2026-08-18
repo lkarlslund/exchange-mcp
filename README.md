@@ -24,17 +24,25 @@ go build ./cmd/exchange-mcp
 
 ## Configuration
 
-Configuration is supplied at runtime and must not be committed:
+The default credential file follows the XDG Base Directory convention: `$XDG_CONFIG_HOME/exchange-mcp/.env`, or `~/.config/exchange-mcp/.env` when `XDG_CONFIG_HOME` is unset. Create it with owner-only permissions:
 
 ```sh
-export EXCHANGE_EWS_URL='https://mail.example.com/EWS/Exchange.asmx'
-export EXCHANGE_USERNAME='EXAMPLE\\username'
-export EXCHANGE_PASSWORD='...'
-export EXCHANGE_MAILBOX='username@example.com' # optional
-./exchange-mcp
+mkdir -p ~/.config/exchange-mcp
+install -m 600 /dev/null ~/.config/exchange-mcp/.env
 ```
 
-The URL and username can also be supplied using `--ews-url` and `--username`. Passwords are deliberately accepted only through the environment. Prefer injecting `EXCHANGE_PASSWORD` from a desktop keyring or process supervisor rather than saving it in a shell profile.
+Then edit that file and add:
+
+```dotenv
+EXCHANGE_EWS_URL=https://mail.example.com/EWS/Exchange.asmx
+EXCHANGE_USERNAME=EXAMPLE\\username
+EXCHANGE_PASSWORD=replace-with-password
+EXCHANGE_MAILBOX=username@example.com
+```
+
+`EXCHANGE_MAILBOX` is optional. The server refuses to read a Unix environment file that is accessible by group or other users. Set `EXCHANGE_MCP_ENV_FILE` to use a different file location.
+
+Values already present in the process environment take precedence over the file. The URL and username can also be supplied using `--ews-url` and `--username`. Do not embed credentials in the EWS URL: URLs are frequently exposed in logs and diagnostics, and URL user information is not a suitable way to configure NTLM.
 
 TLS certificate validation is mandatory by default. `--insecure-skip-verify` exists only for isolated testing and should not be used in production.
 
