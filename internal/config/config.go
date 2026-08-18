@@ -13,7 +13,7 @@ import (
 
 type Config struct {
 	DefaultAccount     string             `toml:"default_account"`
-	EnableMutations    bool               `toml:"enable_mutations"`
+	Mutable            []string           `toml:"mutable"`
 	InsecureSkipVerify bool               `toml:"insecure_skip_verify"`
 	Accounts           map[string]Account `toml:"accounts"`
 }
@@ -88,5 +88,20 @@ func (cfg Config) Validate() error {
 			return fmt.Errorf("account %q ews_url must use HTTPS", name)
 		}
 	}
+	validScopes := map[string]bool{"all": true, "mailbox": true, "calendar": true, "contacts": true}
+	for _, scope := range cfg.Mutable {
+		if !validScopes[scope] {
+			return fmt.Errorf("unknown mutable scope %q (use all, mailbox, calendar, or contacts)", scope)
+		}
+	}
 	return nil
+}
+
+func (cfg Config) IsMutable(scope string) bool {
+	for _, configured := range cfg.Mutable {
+		if configured == "all" || configured == scope {
+			return true
+		}
+	}
+	return false
 }

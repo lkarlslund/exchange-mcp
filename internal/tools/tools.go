@@ -85,7 +85,9 @@ type ListAccountsOutput struct {
 	Accounts []AccountInfo `json:"accounts"`
 }
 
-func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutationsEnabled bool) {
+type MutableScopes struct{ Mailbox, Calendar, Contacts bool }
+
+func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable MutableScopes) {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_accounts", Description: "List configured Exchange account names", Annotations: readOnly},
 		func(context.Context, *mcp.CallToolRequest, ListAccountsInput) (*mcp.CallToolResult, ListAccountsOutput, error) {
@@ -127,52 +129,52 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 			folders, err := client.ListFolders(ctx, in.Parent)
 			return nil, ListFoldersOutput{Account: account, Folders: folders}, err
 		})
-	if !mutationsEnabled {
-		return
+	if mutable.Mailbox {
+		nondestructive := false
+		destructive := true
+		mcp.AddTool(server, &mcp.Tool{Name: "send_mail", Description: "Send a new plain-text email and save a copy in Sent Items",
+			Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive}},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in SendMailInput) (*mcp.CallToolResult, MutationOutput, error) {
+				client, account, err := clientFor(clients, defaultAccount, in.Account)
+				if err != nil {
+					return nil, MutationOutput{}, err
+				}
+				id, err := client.SendMail(ctx, in.To, in.CC, in.Subject, in.Body)
+				return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
+			})
+		mcp.AddTool(server, &mcp.Tool{Name: "set_message_read", Description: "Mark an Exchange message as read or unread",
+			Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive, IdempotentHint: true}},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in SetReadInput) (*mcp.CallToolResult, MutationOutput, error) {
+				client, account, err := clientFor(clients, defaultAccount, in.Account)
+				if err != nil {
+					return nil, MutationOutput{}, err
+				}
+				err = client.SetMessageRead(ctx, in.ID, in.IsRead)
+				return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
+			})
+		mcp.AddTool(server, &mcp.Tool{Name: "move_message", Description: "Move an Exchange message to another mailbox folder",
+			Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in MoveMessageInput) (*mcp.CallToolResult, MutationOutput, error) {
+				client, account, err := clientFor(clients, defaultAccount, in.Account)
+				if err != nil {
+					return nil, MutationOutput{}, err
+				}
+				id, err := client.MoveMessage(ctx, in.ID, in.Destination)
+				return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
+			})
+		mcp.AddTool(server, &mcp.Tool{Name: "delete_message", Description: "Move an Exchange message to Deleted Items",
+			Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in MessageIDInput) (*mcp.CallToolResult, MutationOutput, error) {
+				client, account, err := clientFor(clients, defaultAccount, in.Account)
+				if err != nil {
+					return nil, MutationOutput{}, err
+				}
+				err = client.DeleteMessage(ctx, in.ID)
+				return nil, MutationOutput{Account: account, Success: err == nil}, err
+			})
 	}
-
-	nondestructive := false
-	destructive := true
-	mcp.AddTool(server, &mcp.Tool{Name: "send_mail", Description: "Send a new plain-text email and save a copy in Sent Items",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in SendMailInput) (*mcp.CallToolResult, MutationOutput, error) {
-			client, account, err := clientFor(clients, defaultAccount, in.Account)
-			if err != nil {
-				return nil, MutationOutput{}, err
-			}
-			id, err := client.SendMail(ctx, in.To, in.CC, in.Subject, in.Body)
-			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "set_message_read", Description: "Mark an Exchange message as read or unread",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive, IdempotentHint: true}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in SetReadInput) (*mcp.CallToolResult, MutationOutput, error) {
-			client, account, err := clientFor(clients, defaultAccount, in.Account)
-			if err != nil {
-				return nil, MutationOutput{}, err
-			}
-			err = client.SetMessageRead(ctx, in.ID, in.IsRead)
-			return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "move_message", Description: "Move an Exchange message to another mailbox folder",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in MoveMessageInput) (*mcp.CallToolResult, MutationOutput, error) {
-			client, account, err := clientFor(clients, defaultAccount, in.Account)
-			if err != nil {
-				return nil, MutationOutput{}, err
-			}
-			id, err := client.MoveMessage(ctx, in.ID, in.Destination)
-			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "delete_message", Description: "Move an Exchange message to Deleted Items",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in MessageIDInput) (*mcp.CallToolResult, MutationOutput, error) {
-			client, account, err := clientFor(clients, defaultAccount, in.Account)
-			if err != nil {
-				return nil, MutationOutput{}, err
-			}
-			err = client.DeleteMessage(ctx, in.ID)
-			return nil, MutationOutput{Account: account, Success: err == nil}, err
-		})
+	registerCalendarTools(server, clients, defaultAccount, mutable.Calendar)
+	registerContactTools(server, clients, defaultAccount, mutable.Contacts)
 }
 
 func clientFor(clients map[string]*ews.Client, defaultAccount, requested string) (*ews.Client, string, error) {

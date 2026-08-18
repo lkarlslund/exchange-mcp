@@ -1,14 +1,17 @@
 # Exchange MCP
 
-A small, read-only Model Context Protocol server for searching an on-premises Microsoft Exchange mailbox through Exchange Web Services (EWS).
+A small Model Context Protocol server for mail, calendars, and contacts on an on-premises Microsoft Exchange server through Exchange Web Services (EWS).
 
-The server exposes only three tools:
+Read tools are always available:
 
 - `search_mail` searches mail and returns metadata and previews.
 - `get_message` reads one message returned by a search.
 - `list_mail_folders` lists mailbox folders.
+- `list_calendars`, `search_events`, and `get_event` read calendars and events.
+- `search_contacts` and `get_contact` read contacts.
+- `list_accounts` lists configured account aliases without exposing connection details.
 
-Mutation tools are absent by default. They can be explicitly enabled at startup through the protected environment file.
+Mutation tools are absent by default and can be enabled by capability in the protected configuration file.
 
 ## Requirements
 
@@ -35,7 +38,7 @@ Then edit that file and add one or more named accounts:
 
 ```toml
 default_account = "work"
-enable_mutations = false
+mutable = []
 insecure_skip_verify = false
 
 [accounts.work]
@@ -58,30 +61,29 @@ mailbox = "personal-user@example.com"
 The server is read-only by default. To advertise mutation tools, set this in the protected configuration file and restart the MCP server:
 
 ```toml
-enable_mutations = true
+mutable = ["mailbox", "calendar", "contacts"]
 ```
 
-This enables:
+Use `mutable = ["all"]` as shorthand for all three capabilities. The setting applies to every configured account. Supported scopes and tools are:
 
-- `send_mail` sends a plain-text message and saves a copy in Sent Items.
-- `set_message_read` marks a message read or unread.
-- `move_message` moves a message to a named or opaque-ID folder.
-- `delete_message` moves a message to Deleted Items; it does not hard-delete it.
+- `mailbox`: `send_mail`, `set_message_read`, `move_message`, and `delete_message`.
+- `calendar`: `create_event`, `update_event`, `move_event`, `delete_event`, `respond_to_invitation`, `create_calendar`, and `delete_calendar`.
+- `contacts`: `create_contact`, `update_contact`, and `delete_contact`.
 
-When the value is absent or `false`, these tools are not registered and cannot be called.
+When `mutable` is absent or empty, mutation tools are not registered and cannot be called.
 
-Account names are passed to every mail tool through its optional `account` argument. `list_accounts` lists available names without exposing connection details. If no account is supplied, `default_account` is used.
+Account names are passed to every account-specific tool through its optional `account` argument. If no account is supplied, `default_account` is used.
 
 TLS certificate validation is mandatory by default. `--insecure-skip-verify` exists only for isolated testing and should not be used in production.
 
 ## MCP client configuration
 
-Configure the MCP client to launch the compiled binary over standard input/output and provide the environment variables above. Keep organization-specific values in the local MCP configuration, not in this repository.
+Configure the MCP client to launch the compiled binary over standard input/output. Keep organization-specific values in the local TOML configuration, not in this repository.
 
 ## Security model
 
 - Read-only EWS operations (`FindItem`, `GetItem`, and `FindFolder`) are always available.
-- Mutation EWS operations are registered only when `EXCHANGE_MCP_ENABLE_MUTATIONS=true`.
+- Mutation EWS operations are registered only for capabilities explicitly listed in `mutable`.
 - HTTPS required unless the explicitly unsafe test flag is enabled.
 - Response bodies are size-limited.
 - Search results are capped at 100 messages per call.

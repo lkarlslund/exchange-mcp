@@ -29,3 +29,14 @@ func TestValidateRequiresHTTPS(t *testing.T) {
 		t.Fatal("expected HTTP endpoint to fail")
 	}
 }
+
+func TestMutableScopes(t *testing.T) {
+	cfg := Config{Mutable: []string{"calendar", "contacts"}}
+	if cfg.IsMutable("mailbox") || !cfg.IsMutable("calendar") || !cfg.IsMutable("contacts") {
+		t.Fatal("unexpected scope result")
+	}
+	cfg.Mutable = []string{"all"}
+	if !cfg.IsMutable("mailbox") || !cfg.IsMutable("calendar") {
+		t.Fatal("all did not enable scopes")
+	}
+}

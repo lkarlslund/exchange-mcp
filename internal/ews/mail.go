@@ -131,7 +131,7 @@ func folderXML(value, fallback string) string {
 	if value == "" {
 		value = fallback
 	}
-	known := map[string]bool{"inbox": true, "sentitems": true, "drafts": true, "deleteditems": true, "junkemail": true, "msgfolderroot": true, "root": true, "searchfolders": true}
+	known := map[string]bool{"inbox": true, "sentitems": true, "drafts": true, "deleteditems": true, "junkemail": true, "msgfolderroot": true, "root": true, "searchfolders": true, "calendar": true, "contacts": true}
 	if known[strings.ToLower(value)] {
 		return `<t:DistinguishedFolderId Id="` + strings.ToLower(value) + `"/>`
 	}
