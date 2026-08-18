@@ -1,0 +1,4 @@
+/exchange-mcp
+/.env
+*.log
+coverage.out
