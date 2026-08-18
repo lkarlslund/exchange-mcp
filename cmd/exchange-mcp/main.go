@@ -15,9 +15,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	client := ews.New(cfg.EWSURL, cfg.Username, cfg.Password, cfg.Mailbox, cfg.InsecureSkipVerify)
+	clients := make(map[string]*ews.Client, len(cfg.Accounts))
+	for name, account := range cfg.Accounts {
+		clients[name] = ews.New(account.EWSURL, account.Username, account.Password, account.Mailbox, cfg.InsecureSkipVerify)
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "exchange-mcp", Version: "0.1.0"}, nil)
-	mcptools.Register(server, client, cfg.MutationsEnabled)
+	mcptools.Register(server, clients, cfg.DefaultAccount, cfg.EnableMutations)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)
 	}
