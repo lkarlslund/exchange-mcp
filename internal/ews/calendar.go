@@ -26,9 +26,14 @@ type CalendarFolder struct {
 	ID        string `json:"id"`
 	ChangeKey string `json:"change_key,omitempty"`
 	Name      string `json:"name"`
+	Primary   bool   `json:"primary"`
 }
 
 func (c *Client) ListCalendars(ctx context.Context) ([]CalendarFolder, error) {
+	primary, err := c.getPrimaryCalendar(ctx)
+	if err != nil {
+		return nil, err
+	}
 	body := `<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>Default</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:FolderClass"/></t:AdditionalProperties></m:FolderShape><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>`
 	var result findCalendarsEnvelope
 	if err := c.do(ctx, "FindFolder", body, &result); err != nil {
@@ -38,11 +43,28 @@ func (c *Client) ListCalendars(ctx context.Context) ([]CalendarFolder, error) {
 	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
 		return nil, err
 	}
-	out := []CalendarFolder{{Name: "Calendar", ID: "calendar"}}
+	out := make([]CalendarFolder, 0, len(rm.RootFolder.Folders.Calendars))
 	for _, f := range rm.RootFolder.Folders.Calendars {
-		out = append(out, CalendarFolder{ID: f.ID.ID, ChangeKey: f.ID.ChangeKey, Name: f.Name})
+		out = append(out, CalendarFolder{ID: f.ID.ID, ChangeKey: f.ID.ChangeKey, Name: f.Name, Primary: f.ID.ID == primary.ID})
 	}
 	return out, nil
+}
+
+func (c *Client) getPrimaryCalendar(ctx context.Context) (CalendarFolder, error) {
+	body := `<m:GetFolder><m:FolderShape><t:BaseShape>Default</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="calendar"/></m:FolderIds></m:GetFolder>`
+	var result getCalendarFolderEnvelope
+	if err := c.do(ctx, "GetFolder", body, &result); err != nil {
+		return CalendarFolder{}, err
+	}
+	rm := result.Body.Response.ResponseMessages.Message
+	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
+		return CalendarFolder{}, err
+	}
+	if len(rm.Folders.Calendars) == 0 {
+		return CalendarFolder{}, errors.New("primary calendar not found")
+	}
+	f := rm.Folders.Calendars[0]
+	return CalendarFolder{ID: f.ID.ID, ChangeKey: f.ID.ChangeKey, Name: f.Name, Primary: true}, nil
 }
 
 func (c *Client) SearchEvents(ctx context.Context, calendarID, start, end string, limit int) ([]CalendarEvent, error) {
@@ -395,5 +417,14 @@ type findCalendarsEnvelope struct {
 				} `xml:"FindFolderResponseMessage"`
 			} `xml:"ResponseMessages"`
 		} `xml:"FindFolderResponse"`
+	} `xml:"Body"`
+}
+type getCalendarFolderEnvelope struct {
+	Body struct {
+		Response struct {
+			ResponseMessages struct {
+				Message calendarFolderResponse `xml:"GetFolderResponseMessage"`
+			} `xml:"ResponseMessages"`
+		} `xml:"GetFolderResponse"`
 	} `xml:"Body"`
 }
