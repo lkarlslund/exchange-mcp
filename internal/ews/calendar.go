@@ -20,6 +20,9 @@ type CalendarEvent struct {
 	RequiredAttendees []string `json:"required_attendees,omitempty"`
 	OptionalAttendees []string `json:"optional_attendees,omitempty"`
 	IsAllDay          bool     `json:"is_all_day"`
+	ReminderIsSet     bool     `json:"reminder_is_set"`
+	ReminderMinutes   int      `json:"reminder_minutes_before_start,omitempty"`
+	ReminderSpecified bool     `json:"-"`
 }
 
 type CalendarFolder struct {
@@ -169,6 +172,12 @@ func (c *Client) UpdateEvent(ctx context.Context, e CalendarEvent) (string, erro
 		updates.WriteString(`<t:SetItemField><t:FieldURI FieldURI="` + f.uri + `"/><t:CalendarItem><t:` + f.name + `>` + escape(f.value) + `</t:` + f.name + `></t:CalendarItem></t:SetItemField>`)
 	}
 	updates.WriteString(`<t:SetItemField><t:FieldURI FieldURI="item:Body"/><t:CalendarItem><t:Body BodyType="Text">` + escape(e.Body) + `</t:Body></t:CalendarItem></t:SetItemField>`)
+	if e.ReminderSpecified {
+		updates.WriteString(`<t:SetItemField><t:FieldURI FieldURI="item:ReminderIsSet"/><t:CalendarItem><t:ReminderIsSet>` + fmt.Sprintf("%t", e.ReminderMinutes > 0) + `</t:ReminderIsSet></t:CalendarItem></t:SetItemField>`)
+		if e.ReminderMinutes > 0 {
+			updates.WriteString(`<t:SetItemField><t:FieldURI FieldURI="item:ReminderMinutesBeforeStart"/><t:CalendarItem><t:ReminderMinutesBeforeStart>` + strconv.Itoa(e.ReminderMinutes) + `</t:ReminderMinutesBeforeStart></t:CalendarItem></t:SetItemField>`)
+		}
+	}
 	body := `<m:UpdateItem ConflictResolution="AutoResolve" SendMeetingInvitationsOrCancellations="SendToChangedAndSaveCopy"><m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(e.ID) + `"` + changeKey + `/><t:Updates>` + updates.String() + `</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`
 	var result updateCalendarItemEnvelope
 	if err := c.do(ctx, "UpdateItem", body, &result); err != nil {
@@ -267,7 +276,11 @@ func (c *Client) RespondToInvitation(ctx context.Context, id, response string) e
 }
 
 func eventFieldsXML(e CalendarEvent) string {
-	return `<t:Subject>` + escape(e.Subject) + `</t:Subject><t:Body BodyType="Text">` + escape(e.Body) + `</t:Body><t:Start>` + escape(e.Start) + `</t:Start><t:End>` + escape(e.End) + `</t:End><t:IsAllDayEvent>` + fmt.Sprintf("%t", e.IsAllDay) + `</t:IsAllDayEvent><t:Location>` + escape(e.Location) + `</t:Location>` + attendeesXML("RequiredAttendees", e.RequiredAttendees) + attendeesXML("OptionalAttendees", e.OptionalAttendees)
+	reminder := `<t:ReminderIsSet>false</t:ReminderIsSet>`
+	if e.ReminderSpecified && e.ReminderMinutes > 0 {
+		reminder = `<t:ReminderIsSet>true</t:ReminderIsSet><t:ReminderMinutesBeforeStart>` + strconv.Itoa(e.ReminderMinutes) + `</t:ReminderMinutesBeforeStart>`
+	}
+	return `<t:Subject>` + escape(e.Subject) + `</t:Subject><t:Body BodyType="Text">` + escape(e.Body) + `</t:Body>` + reminder + `<t:Start>` + escape(e.Start) + `</t:Start><t:End>` + escape(e.End) + `</t:End><t:IsAllDayEvent>` + fmt.Sprintf("%t", e.IsAllDay) + `</t:IsAllDayEvent><t:Location>` + escape(e.Location) + `</t:Location>` + attendeesXML("RequiredAttendees", e.RequiredAttendees) + attendeesXML("OptionalAttendees", e.OptionalAttendees)
 }
 func attendeesXML(kind string, values []string) string {
 	if len(values) == 0 {
@@ -300,9 +313,11 @@ type calendarEventXML struct {
 			Email string `xml:"EmailAddress"`
 		} `xml:"Mailbox"`
 	} `xml:"Organizer"`
-	Required []attendeeXML `xml:"RequiredAttendees>Attendee"`
-	Optional []attendeeXML `xml:"OptionalAttendees>Attendee"`
-	IsAllDay bool          `xml:"IsAllDayEvent"`
+	Required        []attendeeXML `xml:"RequiredAttendees>Attendee"`
+	Optional        []attendeeXML `xml:"OptionalAttendees>Attendee"`
+	IsAllDay        bool          `xml:"IsAllDayEvent"`
+	ReminderIsSet   bool          `xml:"ReminderIsSet"`
+	ReminderMinutes int           `xml:"ReminderMinutesBeforeStart"`
 }
 type attendeeXML struct {
 	Mailbox struct {
@@ -314,7 +329,7 @@ type attendeeXML struct {
 func convertEvents(items []calendarEventXML) []CalendarEvent {
 	out := make([]CalendarEvent, 0, len(items))
 	for _, x := range items {
-		e := CalendarEvent{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, Subject: x.Subject, Start: x.Start, End: x.End, Location: x.Location, Body: x.Body.Value, IsAllDay: x.IsAllDay}
+		e := CalendarEvent{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, Subject: x.Subject, Start: x.Start, End: x.End, Location: x.Location, Body: x.Body.Value, IsAllDay: x.IsAllDay, ReminderIsSet: x.ReminderIsSet, ReminderMinutes: x.ReminderMinutes}
 		e.Organizer = x.Organizer.Mailbox.Email
 		if x.Organizer.Mailbox.Name != "" {
 			e.Organizer = x.Organizer.Mailbox.Name + " <" + e.Organizer + ">"

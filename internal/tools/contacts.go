@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 
 	"example.com/exchange-mcp/internal/ews"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,6 +29,11 @@ type ContactInput struct {
 	Email         string `json:"email,omitempty"`
 	BusinessPhone string `json:"business_phone,omitempty"`
 	MobilePhone   string `json:"mobile_phone,omitempty"`
+	HomePhone     string `json:"home_phone,omitempty"`
+	Email2        string `json:"email_2,omitempty"`
+	Email3        string `json:"email_3,omitempty"`
+	Notes         string `json:"notes,omitempty"`
+	Birthday      string `json:"birthday,omitempty" jsonschema:"Birthday as an ISO 8601 date or timestamp"`
 }
 type ContactsOutput struct {
 	Account  string        `json:"account"`
@@ -36,6 +42,22 @@ type ContactsOutput struct {
 type ContactOutput struct {
 	Account string      `json:"account"`
 	Contact ews.Contact `json:"contact"`
+}
+type ContactPhotoInput struct {
+	Account string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	ID      string `json:"id" jsonschema:"Opaque EWS contact item ID"`
+}
+type SetContactPhotoInput struct {
+	Account       string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	ID            string `json:"id"`
+	ContentType   string `json:"content_type,omitempty" jsonschema:"Image media type; defaults to image/jpeg"`
+	ContentBase64 string `json:"content_base64" jsonschema:"Base64-encoded image, maximum 5 MiB decoded"`
+}
+type ContactPhotoOutput struct {
+	Account       string `json:"account"`
+	Name          string `json:"name"`
+	ContentType   string `json:"content_type"`
+	ContentBase64 string `json:"content_base64"`
 }
 
 func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable bool) {
@@ -55,6 +77,14 @@ func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, de
 		}
 		item, err := client.GetContact(ctx, in.ID)
 		return nil, ContactOutput{Account: account, Contact: item}, err
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "get_contact_photo", Description: "Read a contact picture as base64", Annotations: readOnly}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactPhotoInput) (*mcp.CallToolResult, ContactPhotoOutput, error) {
+		client, account, err := clientFor(clients, defaultAccount, in.Account)
+		if err != nil {
+			return nil, ContactPhotoOutput{}, err
+		}
+		photo, err := client.GetContactPhoto(ctx, in.ID)
+		return nil, ContactPhotoOutput{Account: account, Name: photo.Name, ContentType: photo.ContentType, ContentBase64: base64.StdEncoding.EncodeToString(photo.Content)}, err
 	})
 	if !mutable {
 		return
@@ -84,8 +114,24 @@ func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, de
 		err = client.DeleteContact(ctx, in.ID)
 		return nil, MutationOutput{Account: account, Success: err == nil}, err
 	})
+	mcp.AddTool(server, &mcp.Tool{Name: "set_contact_photo", Description: "Set or replace an Exchange contact picture", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}}, func(ctx context.Context, _ *mcp.CallToolRequest, in SetContactPhotoInput) (*mcp.CallToolResult, MutationOutput, error) {
+		client, account, err := clientFor(clients, defaultAccount, in.Account)
+		if err != nil {
+			return nil, MutationOutput{}, err
+		}
+		err = client.SetContactPhoto(ctx, in.ID, in.ContentType, in.ContentBase64)
+		return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "delete_contact_photo", Description: "Delete an Exchange contact picture", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactPhotoInput) (*mcp.CallToolResult, MutationOutput, error) {
+		client, account, err := clientFor(clients, defaultAccount, in.Account)
+		if err != nil {
+			return nil, MutationOutput{}, err
+		}
+		err = client.DeleteContactPhoto(ctx, in.ID)
+		return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
+	})
 }
 
 func contactFromInput(in ContactInput) ews.Contact {
-	return ews.Contact{ID: in.ID, ChangeKey: in.ChangeKey, DisplayName: in.DisplayName, GivenName: in.GivenName, Surname: in.Surname, Company: in.Company, JobTitle: in.JobTitle, Email: in.Email, BusinessPhone: in.BusinessPhone, MobilePhone: in.MobilePhone}
+	return ews.Contact{ID: in.ID, ChangeKey: in.ChangeKey, DisplayName: in.DisplayName, GivenName: in.GivenName, Surname: in.Surname, Company: in.Company, JobTitle: in.JobTitle, Email: in.Email, Email2: in.Email2, Email3: in.Email3, BusinessPhone: in.BusinessPhone, MobilePhone: in.MobilePhone, HomePhone: in.HomePhone, Notes: in.Notes, Birthday: in.Birthday}
 }

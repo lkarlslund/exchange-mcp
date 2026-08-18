@@ -73,10 +73,11 @@ type attachmentFileXML struct {
 	AttachmentID struct {
 		ID string `xml:"Id,attr"`
 	} `xml:"AttachmentId"`
-	Name          string `xml:"Name"`
-	ContentType   string `xml:"ContentType"`
-	Size          int    `xml:"Size"`
-	ContentBase64 string `xml:"Content"`
+	Name           string `xml:"Name"`
+	ContentType    string `xml:"ContentType"`
+	Size           int    `xml:"Size"`
+	ContentBase64  string `xml:"Content"`
+	IsContactPhoto bool   `xml:"IsContactPhoto"`
 }
 
 func (f attachmentFileXML) attachment() Attachment {

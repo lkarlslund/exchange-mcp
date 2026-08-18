@@ -67,8 +67,8 @@ mutable = ["mailbox", "calendar", "contacts"]
 Use `mutable = ["all"]` as shorthand for all three capabilities. The setting applies to every configured account. Supported scopes and tools are:
 
 - `mailbox`: `send_mail`, `set_message_read`, `move_message`, and `delete_message`.
-- `calendar`: `create_event`, `update_event`, `move_event`, `delete_event`, `respond_to_invitation`, `create_calendar`, and `delete_calendar`.
-- `contacts`: `create_contact`, `update_contact`, and `delete_contact`.
+- `calendar`: `create_event`, `update_event`, `move_event`, `delete_event`, `respond_to_invitation`, `create_calendar`, and `delete_calendar`. Event creation and updates support native Exchange reminder lead times.
+- `contacts`: `create_contact`, `update_contact`, `delete_contact`, `set_contact_photo`, and `delete_contact_photo`. Contacts support notes, birthdays, three email addresses, common phone numbers, and pictures; `get_contact_photo` is always read-only.
 
 When `mutable` is absent or empty, mutation tools are not registered and cannot be called.
 

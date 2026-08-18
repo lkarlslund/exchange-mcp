@@ -37,6 +37,7 @@ type EventInput struct {
 	RequiredAttendees []string `json:"required_attendees,omitempty"`
 	OptionalAttendees []string `json:"optional_attendees,omitempty"`
 	IsAllDay          bool     `json:"is_all_day,omitempty"`
+	ReminderMinutes   *int     `json:"reminder_minutes_before_start,omitempty" jsonschema:"Reminder lead time in minutes; zero disables reminders; omission preserves it during updates"`
 }
 
 type RespondInvitationInput struct {
@@ -168,5 +169,10 @@ func registerCalendarTools(server *mcp.Server, clients map[string]*ews.Client, d
 }
 
 func eventFromInput(in EventInput) ews.CalendarEvent {
-	return ews.CalendarEvent{ID: in.ID, ChangeKey: in.ChangeKey, Subject: in.Subject, Start: in.Start, End: in.End, Location: in.Location, Body: in.Body, RequiredAttendees: in.RequiredAttendees, OptionalAttendees: in.OptionalAttendees, IsAllDay: in.IsAllDay}
+	event := ews.CalendarEvent{ID: in.ID, ChangeKey: in.ChangeKey, Subject: in.Subject, Start: in.Start, End: in.End, Location: in.Location, Body: in.Body, RequiredAttendees: in.RequiredAttendees, OptionalAttendees: in.OptionalAttendees, IsAllDay: in.IsAllDay}
+	if in.ReminderMinutes != nil {
+		event.ReminderSpecified = true
+		event.ReminderMinutes = *in.ReminderMinutes
+	}
+	return event
 }

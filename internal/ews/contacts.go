@@ -2,10 +2,14 @@ package ews
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 )
+
+var errContactPhotoNotFound = errors.New("contact has no picture")
 
 type Contact struct {
 	ID            string `json:"id"`
@@ -18,6 +22,12 @@ type Contact struct {
 	Email         string `json:"email,omitempty"`
 	BusinessPhone string `json:"business_phone,omitempty"`
 	MobilePhone   string `json:"mobile_phone,omitempty"`
+	HomePhone     string `json:"home_phone,omitempty"`
+	Email2        string `json:"email_2,omitempty"`
+	Email3        string `json:"email_3,omitempty"`
+	Notes         string `json:"notes,omitempty"`
+	Birthday      string `json:"birthday,omitempty"`
+	HasPicture    bool   `json:"has_picture"`
 }
 
 func (c *Client) SearchContacts(ctx context.Context, query string, limit int) ([]Contact, error) {
@@ -90,14 +100,17 @@ func (c *Client) UpdateContact(ctx context.Context, x Contact) (string, error) {
 	if x.ChangeKey != "" {
 		changeKey = ` ChangeKey="` + escape(x.ChangeKey) + `"`
 	}
-	fields := []struct{ uri, name, value string }{{"contacts:DisplayName", "DisplayName", x.DisplayName}, {"contacts:GivenName", "GivenName", x.GivenName}, {"contacts:Surname", "Surname", x.Surname}, {"contacts:CompanyName", "CompanyName", x.Company}, {"contacts:JobTitle", "JobTitle", x.JobTitle}}
+	fields := []struct{ uri, name, value string }{{"contacts:DisplayName", "DisplayName", x.DisplayName}, {"contacts:GivenName", "GivenName", x.GivenName}, {"contacts:Surname", "Surname", x.Surname}, {"contacts:CompanyName", "CompanyName", x.Company}, {"contacts:JobTitle", "JobTitle", x.JobTitle}, {"contacts:Notes", "Notes", x.Notes}, {"contacts:Birthday", "Birthday", x.Birthday}}
 	var updates strings.Builder
 	for _, f := range fields {
 		updates.WriteString(`<t:SetItemField><t:FieldURI FieldURI="` + f.uri + `"/><t:Contact><t:` + f.name + `>` + escape(f.value) + `</t:` + f.name + `></t:Contact></t:SetItemField>`)
 	}
 	updates.WriteString(indexedContactUpdate("contacts:EmailAddress", "EmailAddress1", "EmailAddresses", "Entry", x.Email))
+	updates.WriteString(indexedContactUpdate("contacts:EmailAddress", "EmailAddress2", "EmailAddresses", "Entry", x.Email2))
+	updates.WriteString(indexedContactUpdate("contacts:EmailAddress", "EmailAddress3", "EmailAddresses", "Entry", x.Email3))
 	updates.WriteString(indexedContactUpdate("contacts:PhoneNumber", "BusinessPhone", "PhoneNumbers", "Entry", x.BusinessPhone))
 	updates.WriteString(indexedContactUpdate("contacts:PhoneNumber", "MobilePhone", "PhoneNumbers", "Entry", x.MobilePhone))
+	updates.WriteString(indexedContactUpdate("contacts:PhoneNumber", "HomePhone", "PhoneNumbers", "Entry", x.HomePhone))
 	body := `<m:UpdateItem ConflictResolution="AutoResolve" MessageDisposition="SaveOnly"><m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(x.ID) + `"` + changeKey + `/><t:Updates>` + updates.String() + `</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`
 	var result updateContactEnvelope
 	if err := c.do(ctx, "UpdateItem", body, &result); err != nil {
@@ -126,8 +139,94 @@ func (c *Client) DeleteContact(ctx context.Context, id string) error {
 	return responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText)
 }
 
+func (c *Client) GetContactPhoto(ctx context.Context, id string) (Attachment, error) {
+	attachmentID, err := c.contactPhotoID(ctx, id)
+	if err != nil {
+		return Attachment{}, err
+	}
+	return c.GetAttachment(ctx, attachmentID)
+}
+
+func (c *Client) contactPhotoID(ctx context.Context, id string) (string, error) {
+	if id == "" {
+		return "", errors.New("contact ID is required")
+	}
+	body := `<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Attachments"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:GetItem>`
+	var result contactPhotoItemEnvelope
+	if err := c.do(ctx, "GetItem", body, &result); err != nil {
+		return "", err
+	}
+	rm := result.Body.Response.ResponseMessages.Message
+	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
+		return "", err
+	}
+	if len(rm.Items.Contacts) == 0 {
+		return "", errors.New("contact not found")
+	}
+	for _, file := range rm.Items.Contacts[0].Attachments.Files {
+		if file.IsContactPhoto {
+			return file.AttachmentID.ID, nil
+		}
+	}
+	return "", errContactPhotoNotFound
+}
+
+func (c *Client) SetContactPhoto(ctx context.Context, id, contentType, contentBase64 string) error {
+	if id == "" {
+		return errors.New("contact ID is required")
+	}
+	content, err := base64.StdEncoding.DecodeString(contentBase64)
+	if err != nil {
+		return fmt.Errorf("invalid base64 photo: %w", err)
+	}
+	if len(content) == 0 || len(content) > 5<<20 {
+		return errors.New("contact photo must be between 1 byte and 5 MiB")
+	}
+	if contentType == "" {
+		contentType = "image/jpeg"
+	}
+	if existing, lookupErr := c.contactPhotoID(ctx, id); lookupErr == nil {
+		if err := c.deleteAttachment(ctx, existing); err != nil {
+			return fmt.Errorf("replace contact photo: %w", err)
+		}
+	} else if !errors.Is(lookupErr, errContactPhotoNotFound) {
+		return lookupErr
+	}
+	body := `<m:CreateAttachment><m:ParentItemId Id="` + escape(id) + `"/><m:Attachments><t:FileAttachment><t:Name>ContactPicture.jpg</t:Name><t:ContentType>` + escape(contentType) + `</t:ContentType><t:IsContactPhoto>true</t:IsContactPhoto><t:Content>` + base64.StdEncoding.EncodeToString(content) + `</t:Content></t:FileAttachment></m:Attachments></m:CreateAttachment>`
+	var result createContactPhotoEnvelope
+	if err := c.do(ctx, "CreateAttachment", body, &result); err != nil {
+		return err
+	}
+	rm := result.Body.Response.ResponseMessages.Message
+	return responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText)
+}
+
+func (c *Client) DeleteContactPhoto(ctx context.Context, id string) error {
+	attachmentID, err := c.contactPhotoID(ctx, id)
+	if err != nil {
+		return err
+	}
+	return c.deleteAttachment(ctx, attachmentID)
+}
+
+func (c *Client) deleteAttachment(ctx context.Context, id string) error {
+	body := `<m:DeleteAttachment><m:AttachmentIds><t:AttachmentId Id="` + escape(id) + `"/></m:AttachmentIds></m:DeleteAttachment>`
+	var result deleteContactPhotoEnvelope
+	if err := c.do(ctx, "DeleteAttachment", body, &result); err != nil {
+		return err
+	}
+	rm := result.Body.Response.ResponseMessages.Message
+	return responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText)
+}
+
 func contactFieldsXML(x Contact) string {
-	return `<t:DisplayName>` + escape(x.DisplayName) + `</t:DisplayName><t:GivenName>` + escape(x.GivenName) + `</t:GivenName><t:Surname>` + escape(x.Surname) + `</t:Surname><t:CompanyName>` + escape(x.Company) + `</t:CompanyName><t:JobTitle>` + escape(x.JobTitle) + `</t:JobTitle>` + contactEntriesXML("EmailAddresses", "EmailAddress1", x.Email) + contactEntriesXML("PhoneNumbers", "BusinessPhone", x.BusinessPhone) + contactEntriesXML("PhoneNumbers", "MobilePhone", x.MobilePhone)
+	return `<t:DisplayName>` + escape(x.DisplayName) + `</t:DisplayName><t:GivenName>` + escape(x.GivenName) + `</t:GivenName><t:Surname>` + escape(x.Surname) + `</t:Surname><t:CompanyName>` + escape(x.Company) + `</t:CompanyName><t:JobTitle>` + escape(x.JobTitle) + `</t:JobTitle><t:Notes>` + escape(x.Notes) + `</t:Notes>` + optionalContactElement("Birthday", x.Birthday) + contactEntriesXML("EmailAddresses", "EmailAddress1", x.Email) + contactEntriesXML("EmailAddresses", "EmailAddress2", x.Email2) + contactEntriesXML("EmailAddresses", "EmailAddress3", x.Email3) + contactEntriesXML("PhoneNumbers", "BusinessPhone", x.BusinessPhone) + contactEntriesXML("PhoneNumbers", "MobilePhone", x.MobilePhone) + contactEntriesXML("PhoneNumbers", "HomePhone", x.HomePhone)
+}
+func optionalContactElement(name, value string) string {
+	if value == "" {
+		return ""
+	}
+	return `<t:` + name + `>` + escape(value) + `</t:` + name + `>`
 }
 func contactEntriesXML(container, key, value string) string {
 	if value == "" {
@@ -152,6 +251,9 @@ type contactXML struct {
 	Surname     string `xml:"Surname"`
 	Company     string `xml:"CompanyName"`
 	JobTitle    string `xml:"JobTitle"`
+	Notes       string `xml:"Notes"`
+	Birthday    string `xml:"Birthday"`
+	HasPicture  bool   `xml:"HasPicture"`
 	Emails      []struct {
 		Key   string `xml:"Key,attr"`
 		Value string `xml:",chardata"`
@@ -165,10 +267,16 @@ type contactXML struct {
 func convertContacts(items []contactXML) []Contact {
 	out := make([]Contact, 0, len(items))
 	for _, x := range items {
-		c := Contact{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, DisplayName: x.DisplayName, GivenName: x.GivenName, Surname: x.Surname, Company: x.Company, JobTitle: x.JobTitle}
+		c := Contact{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, DisplayName: x.DisplayName, GivenName: x.GivenName, Surname: x.Surname, Company: x.Company, JobTitle: x.JobTitle, Notes: x.Notes, Birthday: x.Birthday, HasPicture: x.HasPicture}
 		for _, e := range x.Emails {
 			if e.Key == "EmailAddress1" {
 				c.Email = e.Value
+			}
+			if e.Key == "EmailAddress2" {
+				c.Email2 = e.Value
+			}
+			if e.Key == "EmailAddress3" {
+				c.Email3 = e.Value
 			}
 		}
 		for _, p := range x.Phones {
@@ -177,6 +285,9 @@ func convertContacts(items []contactXML) []Contact {
 			}
 			if p.Key == "MobilePhone" {
 				c.MobilePhone = p.Value
+			}
+			if p.Key == "HomePhone" {
+				c.HomePhone = p.Value
 			}
 		}
 		out = append(out, c)
@@ -231,5 +342,52 @@ type updateContactEnvelope struct {
 				Message contactResponse `xml:"UpdateItemResponseMessage"`
 			} `xml:"ResponseMessages"`
 		} `xml:"UpdateItemResponse"`
+	} `xml:"Body"`
+}
+
+type contactPhotoItemEnvelope struct {
+	Body struct {
+		Response struct {
+			ResponseMessages struct {
+				Message struct {
+					ResponseClass string `xml:"ResponseClass,attr"`
+					MessageText   string `xml:"MessageText"`
+					ResponseCode  string `xml:"ResponseCode"`
+					Items         struct {
+						Contacts []struct {
+							Attachments struct {
+								Files []attachmentFileXML `xml:"FileAttachment"`
+							} `xml:"Attachments"`
+						} `xml:"Contact"`
+					} `xml:"Items"`
+				} `xml:"GetItemResponseMessage"`
+			} `xml:"ResponseMessages"`
+		} `xml:"GetItemResponse"`
+	} `xml:"Body"`
+}
+type createContactPhotoEnvelope struct {
+	Body struct {
+		Response struct {
+			ResponseMessages struct {
+				Message struct {
+					ResponseClass string `xml:"ResponseClass,attr"`
+					MessageText   string `xml:"MessageText"`
+					ResponseCode  string `xml:"ResponseCode"`
+				} `xml:"CreateAttachmentResponseMessage"`
+			} `xml:"ResponseMessages"`
+		} `xml:"CreateAttachmentResponse"`
+	} `xml:"Body"`
+}
+type deleteContactPhotoEnvelope struct {
+	Body struct {
+		Response struct {
+			ResponseMessages struct {
+				Message struct {
+					ResponseClass string `xml:"ResponseClass,attr"`
+					MessageText   string `xml:"MessageText"`
+					ResponseCode  string `xml:"ResponseCode"`
+				} `xml:"DeleteAttachmentResponseMessage"`
+			} `xml:"ResponseMessages"`
+		} `xml:"DeleteAttachmentResponse"`
 	} `xml:"Body"`
 }
