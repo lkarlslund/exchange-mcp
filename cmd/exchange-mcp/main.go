@@ -17,7 +17,7 @@ func main() {
 	}
 	client := ews.New(cfg.EWSURL, cfg.Username, cfg.Password, cfg.Mailbox, cfg.InsecureSkipVerify)
 	server := mcp.NewServer(&mcp.Implementation{Name: "exchange-mcp", Version: "0.1.0"}, nil)
-	mcptools.Register(server, client)
+	mcptools.Register(server, client, cfg.MutationsEnabled)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)
 	}

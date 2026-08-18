@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -17,6 +18,7 @@ type Config struct {
 	Username           string
 	Password           string
 	Mailbox            string
+	MutationsEnabled   bool
 	InsecureSkipVerify bool
 }
 
@@ -33,6 +35,13 @@ func Load() (Config, error) {
 	flag.Parse()
 
 	cfg.Password = os.Getenv("EXCHANGE_PASSWORD")
+	if value := os.Getenv("EXCHANGE_MCP_ENABLE_MUTATIONS"); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return Config{}, fmt.Errorf("EXCHANGE_MCP_ENABLE_MUTATIONS must be true or false: %w", err)
+		}
+		cfg.MutationsEnabled = enabled
+	}
 	if strings.TrimSpace(cfg.EWSURL) == "" {
 		return Config{}, errors.New("EWS URL is required")
 	}
