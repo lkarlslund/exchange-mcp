@@ -52,7 +52,11 @@ func (c *Client) MoveMessage(ctx context.Context, id, destination string) (strin
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(destination) == "" {
 		return "", errors.New("message ID and destination are required")
 	}
-	body := `<m:MoveItem><m:ToFolderId>` + folderXML(destination, "") + `</m:ToFolderId>` +
+	folder, err := mailFolderXML(destination, "")
+	if err != nil {
+		return "", err
+	}
+	body := `<m:MoveItem><m:ToFolderId>` + folder + `</m:ToFolderId>` +
 		`<m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:MoveItem>`
 	var result moveItemEnvelope
 	if err := c.do(ctx, "MoveItem", body, &result); err != nil {

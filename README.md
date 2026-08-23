@@ -4,9 +4,9 @@ A small Model Context Protocol server for mail, calendars, and contacts on an on
 
 Read tools are always available:
 
-- `search_mail` searches mail and returns metadata and previews.
+- `search_mail` searches mail newest-first and returns compact metadata and previews. Date filters use inclusive `YYYY-MM-DD` values. Results are paginated with opaque `page_token` and `next_page_token` values.
 - `get_message` reads one message returned by a search.
-- `list_mail_folders` lists mailbox folders.
+- `list_mail_folders` lists immediate mailbox-folder children by default. Set `recursive` to list descendants and use `page_token` and `next_page_token` for pagination.
 - `list_calendars`, `search_events`, and `get_event` read calendars and events. `list_calendars` hides Deleted Items by default; pass `include_deleted: true` to include recoverable calendars marked with `deleted: true`.
 - `search_contacts` and `get_contact` read contacts.
 - `list_accounts` lists configured account aliases without exposing connection details.
@@ -74,6 +74,8 @@ When `mutable` is absent or empty, mutation tools are not registered and cannot 
 
 Account names are passed to every account-specific tool through its optional `account` argument. If no account is supplied, `default_account` is used.
 
+Mail tools expose compact `msg_...` and `folder_...` references instead of raw EWS IDs. Pass these references to subsequent mail tools. References and page tokens are scoped to an account and to the lifetime of the MCP server process; repeat the search or folder listing if a reference has expired after a restart.
+
 TLS certificate validation is mandatory by default. `--insecure-skip-verify` exists only for isolated testing and should not be used in production.
 
 ## MCP client configuration
@@ -86,5 +88,6 @@ Configure the MCP client to launch the compiled binary over standard input/outpu
 - Mutation EWS operations are registered only for capabilities explicitly listed in `mutable`.
 - HTTPS required unless the explicitly unsafe test flag is enabled.
 - Response bodies are size-limited.
-- Search results are capped at 100 messages per call.
+- MCP mail searches default to 10 results and are capped at 25 messages per call. The standalone PDF exporter can request up to 100.
+- Mail-folder listings default to 25 results and are capped at 100 folders per call.
 - Credentials are not logged.

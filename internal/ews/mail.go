@@ -2,10 +2,18 @@ package ews
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	defaultSearchLimit = 25
+	maximumSearchLimit = 100
+	defaultFolderLimit = 25
+	maximumFolderLimit = 100
 )
 
 type SearchOptions struct {
@@ -15,6 +23,14 @@ type SearchOptions struct {
 	Before string
 	Folder string
 	Limit  int
+	Offset int
+}
+
+type ListFolderOptions struct {
+	Parent    string
+	Recursive bool
+	Limit     int
+	Offset    int
 }
 
 type Message struct {
@@ -41,13 +57,22 @@ type Folder struct {
 
 func (c *Client) Search(ctx context.Context, opts SearchOptions) ([]Message, bool, error) {
 	if opts.Limit <= 0 {
-		opts.Limit = 25
+		opts.Limit = defaultSearchLimit
 	}
-	if opts.Limit > 100 {
-		opts.Limit = 100
+	if opts.Limit > maximumSearchLimit {
+		opts.Limit = maximumSearchLimit
 	}
-	folder := folderXML(opts.Folder, "inbox")
-	query := buildAQS(opts)
+	if opts.Offset < 0 {
+		return nil, false, fmt.Errorf("offset must not be negative")
+	}
+	folder, err := mailFolderXML(opts.Folder, "inbox")
+	if err != nil {
+		return nil, false, err
+	}
+	query, err := buildAQS(opts)
+	if err != nil {
+		return nil, false, err
+	}
 	queryXML := ""
 	if query != "" {
 		queryXML = "<m:QueryString>" + escape(query) + "</m:QueryString>"
@@ -56,8 +81,9 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) ([]Message, boo
 		`<t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:DateTimeReceived"/>` +
 		`<t:FieldURI FieldURI="item:Preview"/><t:FieldURI FieldURI="item:HasAttachments"/>` +
 		`<t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/></t:AdditionalProperties></m:ItemShape>` +
-		`<m:IndexedPageItemView MaxEntriesReturned="` + strconv.Itoa(opts.Limit) + `" Offset="0" BasePoint="Beginning"/>` +
-		queryXML + `<m:ParentFolderIds>` + folder + `</m:ParentFolderIds></m:FindItem>`
+		`<m:IndexedPageItemView MaxEntriesReturned="` + strconv.Itoa(opts.Limit) + `" Offset="` + strconv.Itoa(opts.Offset) + `" BasePoint="Beginning"/>` +
+		`<m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder></m:SortOrder>` +
+		`<m:ParentFolderIds>` + folder + `</m:ParentFolderIds>` + queryXML + `</m:FindItem>`
 	var result findItemEnvelope
 	if err := c.do(ctx, "FindItem", body, &result); err != nil {
 		return nil, false, err
@@ -90,27 +116,44 @@ func (c *Client) GetMessage(ctx context.Context, id string) (Message, error) {
 	return items[0], nil
 }
 
-func (c *Client) ListFolders(ctx context.Context, parent string) ([]Folder, error) {
-	body := `<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>Default</t:BaseShape></m:FolderShape>` +
-		`<m:IndexedPageFolderView MaxEntriesReturned="500" Offset="0" BasePoint="Beginning"/>` +
-		`<m:ParentFolderIds>` + folderXML(parent, "msgfolderroot") + `</m:ParentFolderIds></m:FindFolder>`
+func (c *Client) ListFolders(ctx context.Context, opts ListFolderOptions) ([]Folder, bool, error) {
+	if opts.Limit <= 0 {
+		opts.Limit = defaultFolderLimit
+	}
+	if opts.Limit > maximumFolderLimit {
+		opts.Limit = maximumFolderLimit
+	}
+	if opts.Offset < 0 {
+		return nil, false, fmt.Errorf("offset must not be negative")
+	}
+	parent, err := mailFolderXML(opts.Parent, "msgfolderroot")
+	if err != nil {
+		return nil, false, err
+	}
+	traversal := "Shallow"
+	if opts.Recursive {
+		traversal = "Deep"
+	}
+	body := `<m:FindFolder Traversal="` + traversal + `"><m:FolderShape><t:BaseShape>Default</t:BaseShape></m:FolderShape>` +
+		`<m:IndexedPageFolderView MaxEntriesReturned="` + strconv.Itoa(opts.Limit) + `" Offset="` + strconv.Itoa(opts.Offset) + `" BasePoint="Beginning"/>` +
+		`<m:ParentFolderIds>` + parent + `</m:ParentFolderIds></m:FindFolder>`
 	var result findFolderEnvelope
 	if err := c.do(ctx, "FindFolder", body, &result); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rm := result.Body.Response.ResponseMessages.Message
 	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	folders := make([]Folder, 0, len(rm.RootFolder.Folders.Folders))
 	for _, f := range rm.RootFolder.Folders.Folders {
 		folders = append(folders, Folder{ID: f.FolderID.ID, ChangeKey: f.FolderID.ChangeKey,
 			DisplayName: f.DisplayName, ChildCount: f.ChildCount, TotalCount: f.TotalCount, UnreadCount: f.UnreadCount})
 	}
-	return folders, nil
+	return folders, !rm.RootFolder.IncludesLastItemInRange, nil
 }
 
-func buildAQS(opts SearchOptions) string {
+func buildAQS(opts SearchOptions) (string, error) {
 	parts := make([]string, 0, 4)
 	if opts.Query != "" {
 		parts = append(parts, opts.Query)
@@ -118,13 +161,70 @@ func buildAQS(opts SearchOptions) string {
 	if opts.Sender != "" {
 		parts = append(parts, `from:"`+strings.ReplaceAll(opts.Sender, `"`, ``)+`"`)
 	}
+	after, err := parseSearchDate("after", opts.After)
+	if err != nil {
+		return "", err
+	}
+	before, err := parseSearchDate("before", opts.Before)
+	if err != nil {
+		return "", err
+	}
+	if !after.IsZero() && !before.IsZero() && after.After(before) {
+		return "", fmt.Errorf("after must not be later than before")
+	}
 	if opts.After != "" {
-		parts = append(parts, "received>=\""+opts.After+"\"")
+		parts = append(parts, "received:>="+opts.After)
 	}
 	if opts.Before != "" {
-		parts = append(parts, "received<=\""+opts.Before+"\"")
+		parts = append(parts, "received:<="+opts.Before)
 	}
-	return strings.Join(parts, " AND ")
+	return strings.Join(parts, " AND "), nil
+}
+
+func parseSearchDate(name, value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	parsed, err := time.Parse(time.DateOnly, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s must use YYYY-MM-DD format: %w", name, err)
+	}
+	return parsed, nil
+}
+
+var distinguishedMailFolders = map[string]bool{
+	"archiveinbox": true, "archivemsgfolderroot": true, "archivedeleteditems": true,
+	"archiverecoverableitemsdeletions": true, "archiverecoverableitemspurges": true, "archiverecoverableitemsroot": true,
+	"conflicts": true, "conversationhistory": true, "deleteditems": true, "drafts": true, "inbox": true,
+	"junkemail": true, "localfailures": true, "msgfolderroot": true, "outbox": true,
+	"recoverableitemsdeletions": true, "recoverableitemsdiscoveryholds": true, "recoverableitemspurges": true,
+	"recoverableitemsroot": true, "recipientcache": true, "root": true, "searchfolders": true,
+	"sentitems": true, "serverfailures": true, "syncissues": true, "voicemail": true,
+}
+
+func mailFolderXML(value, fallback string) (string, error) {
+	if value == "" {
+		value = fallback
+	}
+	normalized := strings.ToLower(value)
+	if distinguishedMailFolders[normalized] {
+		return `<t:DistinguishedFolderId Id="` + normalized + `"/>`, nil
+	}
+	if !isOpaqueEWSID(value) {
+		return "", fmt.Errorf("mail folder %q must be a canonical EWS folder name such as inbox or junkemail, or an opaque ID returned by list_mail_folders; display names are not accepted", value)
+	}
+	return `<t:FolderId Id="` + escape(value) + `"/>`, nil
+}
+
+func isOpaqueEWSID(value string) bool {
+	if value != strings.TrimSpace(value) || strings.ContainsAny(value, " \t\r\n") {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(value)
+	}
+	return err == nil && len(decoded) >= 16
 }
 
 func folderXML(value, fallback string) string {
@@ -231,7 +331,8 @@ type findFolderEnvelope struct {
 					MessageText   string `xml:"MessageText"`
 					ResponseCode  string `xml:"ResponseCode"`
 					RootFolder    struct {
-						Folders struct {
+						IncludesLastItemInRange bool `xml:"IncludesLastItemInRange,attr"`
+						Folders                 struct {
 							Folders []FolderXML `xml:"Folder"`
 						} `xml:"Folders"`
 					} `xml:"RootFolder"`
