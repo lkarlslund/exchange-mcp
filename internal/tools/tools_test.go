@@ -1,11 +1,99 @@
 package tools
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"example.com/exchange-mcp/internal/ews"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestRegisterExposesResourceActionTools(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutable MutableScopes
+		want    map[string][]string
+	}{
+		{
+			name: "read only",
+			want: map[string][]string{
+				"exchange_mail":     {"accounts", "search", "get", "folders"},
+				"exchange_events":   {"calendars", "search", "get"},
+				"exchange_contacts": {"search", "get", "get_photo"},
+			},
+		},
+		{
+			name:    "mutable",
+			mutable: MutableScopes{Mailbox: true, Calendar: true, Contacts: true},
+			want: map[string][]string{
+				"exchange_mail":     {"accounts", "search", "get", "folders", "send", "set_read", "move", "delete"},
+				"exchange_events":   {"calendars", "search", "get", "create", "update", "delete", "respond", "move", "create_calendar", "delete_calendar"},
+				"exchange_contacts": {"search", "get", "get_photo", "create", "update", "delete", "set_photo", "delete_photo"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+			Register(server, nil, "", tt.mutable)
+			ctx := context.Background()
+			serverTransport, clientTransport := mcp.NewInMemoryTransports()
+			serverSession, err := server.Connect(ctx, serverTransport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = serverSession.Close() })
+			client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+			clientSession, err := client.Connect(ctx, clientTransport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = clientSession.Close() })
+			listed, err := clientSession.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(listed.Tools) != len(tt.want) {
+				t.Fatalf("registered %d tools, want %d: %#v", len(listed.Tools), len(tt.want), listed.Tools)
+			}
+			for _, tool := range listed.Tools {
+				wantActions, ok := tt.want[tool.Name]
+				if !ok {
+					t.Fatalf("unexpected operation-shaped tool %q", tool.Name)
+				}
+				if !strings.Contains(tool.Description, "must only be used when the user explicitly requests") {
+					t.Fatalf("%s description lacks mutation warning: %q", tool.Name, tool.Description)
+				}
+				properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
+				action := properties["action"].(map[string]any)
+				gotActions := stringValues(action["enum"].([]any))
+				if !slices.Equal(gotActions, wantActions) {
+					t.Fatalf("%s actions = %v, want %v", tool.Name, gotActions, wantActions)
+				}
+				if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == anyMutable(tt.mutable) {
+					t.Fatalf("%s annotations = %#v for mutable=%v", tool.Name, tool.Annotations, tt.mutable)
+				}
+				if tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint {
+					t.Fatalf("%s does not declare its external-system interaction", tool.Name)
+				}
+			}
+		})
+	}
+}
+
+func stringValues(values []any) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		out = append(out, value.(string))
+	}
+	return out
+}
+
+func anyMutable(scopes MutableScopes) bool {
+	return scopes.Mailbox || scopes.Calendar || scopes.Contacts
+}
 
 func TestClampLimit(t *testing.T) {
 	tests := []struct {

@@ -2,14 +2,11 @@
 
 A small Model Context Protocol server for mail, calendars, and contacts on an on-premises Microsoft Exchange server through Exchange Web Services (EWS).
 
-Read tools are always available:
+The server exposes three resource-oriented tools with an `action` argument:
 
-- `search_mail` searches mail newest-first and returns compact metadata and previews. Date filters use inclusive `YYYY-MM-DD` values. Results are paginated with opaque `page_token` and `next_page_token` values.
-- `get_message` reads one message returned by a search.
-- `list_mail_folders` lists immediate mailbox-folder children by default. Set `recursive` to list descendants and use `page_token` and `next_page_token` for pagination.
-- `list_calendars`, `search_events`, and `get_event` read calendars and events. `list_calendars` hides Deleted Items by default; pass `include_deleted: true` to include recoverable calendars marked with `deleted: true`.
-- `search_contacts` and `get_contact` read contacts.
-- `list_accounts` lists configured account aliases without exposing connection details.
+- `exchange_mail`: `accounts`, `search`, `get`, and `folders`. Search is newest-first and returns compact metadata and previews. Date filters use inclusive `YYYY-MM-DD` values. Search and folder results use opaque `page_token` and `next_page_token` values.
+- `exchange_events`: `calendars`, `search`, and `get`. The `calendars` action hides Deleted Items by default; pass `include_deleted: true` to include recoverable calendars marked with `deleted: true`.
+- `exchange_contacts`: `search`, `get`, and `get_photo`.
 
 Mutation tools are absent by default and can be enabled by capability in the protected configuration file.
 
@@ -64,11 +61,11 @@ The server is read-only by default. To advertise mutation tools, set this in the
 mutable = ["mailbox", "calendar", "contacts"]
 ```
 
-Use `mutable = ["all"]` as shorthand for all three capabilities. The setting applies to every configured account. Supported scopes and tools are:
+Use `mutable = ["all"]` as shorthand for all three capabilities. The setting applies to every configured account. Supported scopes and additional actions are:
 
-- `mailbox`: `send_mail`, `set_message_read`, `move_message`, and `delete_message`.
-- `calendar`: `create_event`, `update_event`, `move_event`, `delete_event`, `respond_to_invitation`, `create_calendar`, and `delete_calendar`. Event creation and updates support native Exchange reminder lead times.
-- `contacts`: `create_contact`, `update_contact`, `delete_contact`, `set_contact_photo`, and `delete_contact_photo`. Contacts support notes, birthdays, three email addresses, common phone numbers, and pictures; `get_contact_photo` is always read-only.
+- `mailbox` adds `send`, `set_read`, `move`, and `delete` to `exchange_mail`.
+- `calendar` adds `create`, `update`, `move`, `delete`, `respond`, `create_calendar`, and `delete_calendar` to `exchange_events`. Event creation and updates support native Exchange reminder lead times.
+- `contacts` adds `create`, `update`, `delete`, `set_photo`, and `delete_photo` to `exchange_contacts`. Contacts support notes, birthdays, three email addresses, common phone numbers, and pictures; `get_photo` is always read-only.
 
 When `mutable` is absent or empty, mutation tools are not registered and cannot be called.
 

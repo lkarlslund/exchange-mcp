@@ -2,10 +2,35 @@ package tools
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
 	"example.com/exchange-mcp/internal/ews"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type ExchangeEventsInput struct {
+	Action            string   `json:"action" jsonschema:"Operation to perform"`
+	Account           string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	Calendar          string   `json:"calendar,omitempty" jsonschema:"Calendar folder ID; defaults to the primary calendar"`
+	IncludeDeleted    bool     `json:"include_deleted,omitempty" jsonschema:"Include recoverable calendars from Deleted Items; used by the calendars action"`
+	ID                string   `json:"id,omitempty" jsonschema:"Opaque EWS calendar item or calendar folder ID"`
+	ChangeKey         string   `json:"change_key,omitempty" jsonschema:"Optional EWS change key returned by get"`
+	Subject           string   `json:"subject,omitempty" jsonschema:"Event subject; required by create and update"`
+	Start             string   `json:"start,omitempty" jsonschema:"RFC3339 range or event start; required by search, create, and update"`
+	End               string   `json:"end,omitempty" jsonschema:"RFC3339 range or event end; required by search, create, and update"`
+	Limit             int      `json:"limit,omitempty" jsonschema:"Maximum events from 1 to 200; defaults to 50"`
+	Location          string   `json:"location,omitempty"`
+	Body              string   `json:"body,omitempty" jsonschema:"Plain-text event body"`
+	RequiredAttendees []string `json:"required_attendees,omitempty"`
+	OptionalAttendees []string `json:"optional_attendees,omitempty"`
+	IsAllDay          bool     `json:"is_all_day,omitempty"`
+	ReminderMinutes   *int     `json:"reminder_minutes_before_start,omitempty" jsonschema:"Reminder lead time in minutes; zero disables reminders; omission preserves it during updates"`
+	Response          string   `json:"response,omitempty" jsonschema:"Invitation response: accept, tentative, or decline"`
+	Destination       string   `json:"destination,omitempty" jsonschema:"Destination calendar folder ID; required by move"`
+	Name              string   `json:"name,omitempty" jsonschema:"Display name; required by create_calendar"`
+}
 
 type CalendarAccountInput struct {
 	Account        string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
@@ -71,101 +96,149 @@ type EventOutput struct {
 }
 
 func registerCalendarTools(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable bool) {
-	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
-	mcp.AddTool(server, &mcp.Tool{Name: "list_calendars", Description: "List active Exchange calendars, optionally including recoverable calendars from Deleted Items", Annotations: readOnly},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in CalendarAccountInput) (*mcp.CallToolResult, CalendarsOutput, error) {
+	actions := []string{"calendars", "search", "get"}
+	if mutable {
+		actions = append(actions, "create", "update", "delete", "respond", "move", "create_calendar", "delete_calendar")
+	}
+	mcp.AddTool(server, actionTool[ExchangeEventsInput](
+		"exchange_events",
+		"Work with Exchange calendars and events. Read actions: calendars, search, get. Mutation actions, when available: create, update, delete, respond, move, create_calendar, delete_calendar. Mutation actions change external calendar state, may notify attendees, and must only be used when the user explicitly requests that change.",
+		actions,
+		mutable,
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in ExchangeEventsInput) (*mcp.CallToolResult, any, error) {
+		switch in.Action {
+		case "calendars":
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, CalendarsOutput{}, err
+				return nil, nil, err
 			}
 			items, err := client.ListCalendars(ctx, in.IncludeDeleted)
 			return nil, CalendarsOutput{Account: account, Calendars: items}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "search_events", Description: "List events in a time range", Annotations: readOnly},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in SearchEventsInput) (*mcp.CallToolResult, EventsOutput, error) {
+		case "search":
+			if err := requireStrings(map[string]string{"start": in.Start, "end": in.End}); err != nil {
+				return nil, nil, err
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, EventsOutput{}, err
+				return nil, nil, err
 			}
 			items, err := client.SearchEvents(ctx, in.Calendar, in.Start, in.End, in.Limit)
 			return nil, EventsOutput{Account: account, Events: items}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_event", Description: "Read one calendar event", Annotations: readOnly},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in EventIDInput) (*mcp.CallToolResult, EventOutput, error) {
+		case "get":
+			if err := requireString("id", in.ID); err != nil {
+				return nil, nil, err
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, EventOutput{}, err
+				return nil, nil, err
 			}
 			item, err := client.GetEvent(ctx, in.ID)
 			return nil, EventOutput{Account: account, Event: item}, err
-		})
-	if !mutable {
-		return
-	}
-	nondestructive, destructive := false, true
-	mcp.AddTool(server, &mcp.Tool{Name: "create_event", Description: "Create a calendar event; attendees receive invitations", Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in EventInput) (*mcp.CallToolResult, MutationOutput, error) {
-			client, account, err := clientFor(clients, defaultAccount, in.Account)
-			if err != nil {
-				return nil, MutationOutput{}, err
+		case "create", "update":
+			if !mutable {
+				return nil, nil, fmt.Errorf("exchange_events action %s is disabled", in.Action)
 			}
-			id, err := client.CreateEvent(ctx, eventFromInput(in))
-			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "update_event", Description: "Update a calendar event; changed attendees may receive notifications", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in EventInput) (*mcp.CallToolResult, MutationOutput, error) {
-			client, account, err := clientFor(clients, defaultAccount, in.Account)
-			if err != nil {
-				return nil, MutationOutput{}, err
+			values := map[string]string{"subject": in.Subject, "start": in.Start, "end": in.End}
+			if in.Action == "update" {
+				values["id"] = in.ID
 			}
-			id, err := client.UpdateEvent(ctx, eventFromInput(in))
-			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "delete_event", Description: "Move a calendar event to Deleted Items and send cancellations when applicable", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in EventIDInput) (*mcp.CallToolResult, MutationOutput, error) {
+			if err := requireStrings(values); err != nil {
+				return nil, nil, err
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, MutationOutput{}, err
+				return nil, nil, err
+			}
+			event := eventFromResourceInput(in)
+			var id string
+			if in.Action == "create" {
+				id, err = client.CreateEvent(ctx, event)
+			} else {
+				id, err = client.UpdateEvent(ctx, event)
+			}
+			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
+		case "delete":
+			if !mutable {
+				return nil, nil, errors.New("exchange_events action delete is disabled")
+			}
+			if err := requireString("id", in.ID); err != nil {
+				return nil, nil, err
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
 			}
 			err = client.DeleteEvent(ctx, in.ID)
 			return nil, MutationOutput{Account: account, Success: err == nil}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "respond_to_invitation", Description: "Accept, tentatively accept, or decline a meeting invitation", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in RespondInvitationInput) (*mcp.CallToolResult, MutationOutput, error) {
+		case "respond":
+			if !mutable {
+				return nil, nil, errors.New("exchange_events action respond is disabled")
+			}
+			if err := requireStrings(map[string]string{"id": in.ID, "response": in.Response}); err != nil {
+				return nil, nil, err
+			}
+			switch strings.TrimSpace(in.Response) {
+			case "accept", "tentative", "decline":
+			default:
+				return nil, nil, errors.New("response must be accept, tentative, or decline")
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, MutationOutput{}, err
+				return nil, nil, err
 			}
 			err = client.RespondToInvitation(ctx, in.ID, in.Response)
 			return nil, MutationOutput{Account: account, Success: err == nil}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "move_event", Description: "Move an event to another calendar; the returned item ID may change", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in MoveEventInput) (*mcp.CallToolResult, MutationOutput, error) {
+		case "move":
+			if !mutable {
+				return nil, nil, errors.New("exchange_events action move is disabled")
+			}
+			if err := requireStrings(map[string]string{"id": in.ID, "destination": in.Destination}); err != nil {
+				return nil, nil, err
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, MutationOutput{}, err
+				return nil, nil, err
 			}
 			id, err := client.MoveEvent(ctx, in.ID, in.Destination)
 			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "create_calendar", Description: "Create a secondary calendar", Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in CreateCalendarInput) (*mcp.CallToolResult, MutationOutput, error) {
+		case "create_calendar":
+			if !mutable {
+				return nil, nil, errors.New("exchange_events action create_calendar is disabled")
+			}
+			if err := requireString("name", in.Name); err != nil {
+				return nil, nil, err
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, MutationOutput{}, err
+				return nil, nil, err
 			}
 			id, err := client.CreateCalendar(ctx, in.Name)
 			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "delete_calendar", Description: "Move a secondary calendar and its contents to Deleted Items; the default calendar is rejected", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in EventIDInput) (*mcp.CallToolResult, MutationOutput, error) {
+		case "delete_calendar":
+			if !mutable {
+				return nil, nil, errors.New("exchange_events action delete_calendar is disabled")
+			}
+			if err := requireString("id", in.ID); err != nil {
+				return nil, nil, err
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, MutationOutput{}, err
+				return nil, nil, err
 			}
 			err = client.DeleteCalendar(ctx, in.ID)
 			return nil, MutationOutput{Account: account, Success: err == nil}, err
-		})
+		default:
+			return nil, nil, fmt.Errorf("unsupported exchange_events action %q", in.Action)
+		}
+	})
+}
+
+func eventFromResourceInput(in ExchangeEventsInput) ews.CalendarEvent {
+	return eventFromInput(EventInput{
+		Account: in.Account, ID: in.ID, ChangeKey: in.ChangeKey, Subject: in.Subject, Start: in.Start, End: in.End,
+		Location: in.Location, Body: in.Body, RequiredAttendees: in.RequiredAttendees, OptionalAttendees: in.OptionalAttendees,
+		IsAllDay: in.IsAllDay, ReminderMinutes: in.ReminderMinutes,
+	})
 }
 
 func eventFromInput(in EventInput) ews.CalendarEvent {

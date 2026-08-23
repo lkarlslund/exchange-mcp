@@ -3,10 +3,37 @@ package tools
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
 
 	"example.com/exchange-mcp/internal/ews"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type ExchangeContactsInput struct {
+	Action        string `json:"action" jsonschema:"Operation to perform"`
+	Account       string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	Query         string `json:"query,omitempty" jsonschema:"Contact search text; used by search"`
+	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum contacts from 1 to 200; defaults to 50"`
+	ID            string `json:"id,omitempty" jsonschema:"Opaque EWS contact item ID; required by get, get_photo, update, delete, set_photo, and delete_photo"`
+	ChangeKey     string `json:"change_key,omitempty"`
+	DisplayName   string `json:"display_name,omitempty" jsonschema:"Contact display name; required by create and update"`
+	GivenName     string `json:"given_name,omitempty"`
+	Surname       string `json:"surname,omitempty"`
+	Company       string `json:"company,omitempty"`
+	JobTitle      string `json:"job_title,omitempty"`
+	Email         string `json:"email,omitempty"`
+	BusinessPhone string `json:"business_phone,omitempty"`
+	MobilePhone   string `json:"mobile_phone,omitempty"`
+	HomePhone     string `json:"home_phone,omitempty"`
+	Email2        string `json:"email_2,omitempty"`
+	Email3        string `json:"email_3,omitempty"`
+	Notes         string `json:"notes,omitempty"`
+	Birthday      string `json:"birthday,omitempty" jsonschema:"Birthday as an ISO 8601 date or timestamp"`
+	ContentType   string `json:"content_type,omitempty" jsonschema:"Image media type; defaults to image/jpeg"`
+	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Base64-encoded image, maximum 5 MiB decoded; required by set_photo"`
+}
 
 type SearchContactsInput struct {
 	Account string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
@@ -61,74 +88,102 @@ type ContactPhotoOutput struct {
 }
 
 func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable bool) {
-	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
-	mcp.AddTool(server, &mcp.Tool{Name: "search_contacts", Description: "Search contacts in the default Exchange Contacts folder", Annotations: readOnly}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchContactsInput) (*mcp.CallToolResult, ContactsOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, ContactsOutput{}, err
-		}
-		items, err := client.SearchContacts(ctx, in.Query, in.Limit)
-		return nil, ContactsOutput{Account: account, Contacts: items}, err
-	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_contact", Description: "Read one Exchange contact", Annotations: readOnly}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactIDInput) (*mcp.CallToolResult, ContactOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, ContactOutput{}, err
-		}
-		item, err := client.GetContact(ctx, in.ID)
-		return nil, ContactOutput{Account: account, Contact: item}, err
-	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_contact_photo", Description: "Read a contact picture as base64", Annotations: readOnly}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactPhotoInput) (*mcp.CallToolResult, ContactPhotoOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, ContactPhotoOutput{}, err
-		}
-		photo, err := client.GetContactPhoto(ctx, in.ID)
-		return nil, ContactPhotoOutput{Account: account, Name: photo.Name, ContentType: photo.ContentType, ContentBase64: base64.StdEncoding.EncodeToString(photo.Content)}, err
-	})
-	if !mutable {
-		return
+	actions := []string{"search", "get", "get_photo"}
+	if mutable {
+		actions = append(actions, "create", "update", "delete", "set_photo", "delete_photo")
 	}
-	nondestructive, destructive := false, true
-	mcp.AddTool(server, &mcp.Tool{Name: "create_contact", Description: "Create an Exchange contact", Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactInput) (*mcp.CallToolResult, MutationOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, MutationOutput{}, err
+	mcp.AddTool(server, actionTool[ExchangeContactsInput](
+		"exchange_contacts",
+		"Work with Exchange contacts. Read actions: search, get, get_photo. Mutation actions, when available: create, update, delete, set_photo, delete_photo. Mutation actions change external contact data and must only be used when the user explicitly requests that change.",
+		actions,
+		mutable,
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in ExchangeContactsInput) (*mcp.CallToolResult, any, error) {
+		switch in.Action {
+		case "search":
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			items, err := client.SearchContacts(ctx, in.Query, in.Limit)
+			return nil, ContactsOutput{Account: account, Contacts: items}, err
+		case "get", "get_photo":
+			if err := requireString("id", in.ID); err != nil {
+				return nil, nil, err
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			if in.Action == "get" {
+				item, err := client.GetContact(ctx, in.ID)
+				return nil, ContactOutput{Account: account, Contact: item}, err
+			}
+			photo, err := client.GetContactPhoto(ctx, in.ID)
+			return nil, ContactPhotoOutput{Account: account, Name: photo.Name, ContentType: photo.ContentType, ContentBase64: base64.StdEncoding.EncodeToString(photo.Content)}, err
+		case "create", "update":
+			if !mutable {
+				return nil, nil, fmt.Errorf("exchange_contacts action %s is disabled", in.Action)
+			}
+			values := map[string]string{"display_name": in.DisplayName}
+			if in.Action == "update" {
+				values["id"] = in.ID
+			}
+			if err := requireStrings(values); err != nil {
+				return nil, nil, err
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			contact := contactFromResourceInput(in)
+			var id string
+			if in.Action == "create" {
+				id, err = client.CreateContact(ctx, contact)
+			} else {
+				id, err = client.UpdateContact(ctx, contact)
+			}
+			return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
+		case "delete", "delete_photo":
+			if !mutable {
+				return nil, nil, fmt.Errorf("exchange_contacts action %s is disabled", in.Action)
+			}
+			if err := requireString("id", in.ID); err != nil {
+				return nil, nil, err
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			if in.Action == "delete" {
+				err = client.DeleteContact(ctx, in.ID)
+			} else {
+				err = client.DeleteContactPhoto(ctx, in.ID)
+			}
+			return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
+		case "set_photo":
+			if !mutable {
+				return nil, nil, errors.New("exchange_contacts action set_photo is disabled")
+			}
+			if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.ContentBase64) == "" {
+				return nil, nil, errors.New("set_photo requires id and content_base64")
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			err = client.SetContactPhoto(ctx, in.ID, in.ContentType, in.ContentBase64)
+			return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
+		default:
+			return nil, nil, fmt.Errorf("unsupported exchange_contacts action %q", in.Action)
 		}
-		id, err := client.CreateContact(ctx, contactFromInput(in))
-		return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "update_contact", Description: "Update an Exchange contact", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactInput) (*mcp.CallToolResult, MutationOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, MutationOutput{}, err
-		}
-		id, err := client.UpdateContact(ctx, contactFromInput(in))
-		return nil, MutationOutput{Account: account, Success: err == nil, ID: id}, err
-	})
-	mcp.AddTool(server, &mcp.Tool{Name: "delete_contact", Description: "Move an Exchange contact to Deleted Items", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactIDInput) (*mcp.CallToolResult, MutationOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, MutationOutput{}, err
-		}
-		err = client.DeleteContact(ctx, in.ID)
-		return nil, MutationOutput{Account: account, Success: err == nil}, err
-	})
-	mcp.AddTool(server, &mcp.Tool{Name: "set_contact_photo", Description: "Set or replace an Exchange contact picture", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}}, func(ctx context.Context, _ *mcp.CallToolRequest, in SetContactPhotoInput) (*mcp.CallToolResult, MutationOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, MutationOutput{}, err
-		}
-		err = client.SetContactPhoto(ctx, in.ID, in.ContentType, in.ContentBase64)
-		return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
-	})
-	mcp.AddTool(server, &mcp.Tool{Name: "delete_contact_photo", Description: "Delete an Exchange contact picture", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ContactPhotoInput) (*mcp.CallToolResult, MutationOutput, error) {
-		client, account, err := clientFor(clients, defaultAccount, in.Account)
-		if err != nil {
-			return nil, MutationOutput{}, err
-		}
-		err = client.DeleteContactPhoto(ctx, in.ID)
-		return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
+}
+
+func contactFromResourceInput(in ExchangeContactsInput) ews.Contact {
+	return contactFromInput(ContactInput{
+		Account: in.Account, ID: in.ID, ChangeKey: in.ChangeKey, DisplayName: in.DisplayName, GivenName: in.GivenName,
+		Surname: in.Surname, Company: in.Company, JobTitle: in.JobTitle, Email: in.Email, BusinessPhone: in.BusinessPhone,
+		MobilePhone: in.MobilePhone, HomePhone: in.HomePhone, Email2: in.Email2, Email3: in.Email3, Notes: in.Notes, Birthday: in.Birthday,
 	})
 }
 

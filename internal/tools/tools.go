@@ -2,13 +2,36 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"example.com/exchange-mcp/internal/ews"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type ExchangeMailInput struct {
+	Action      string   `json:"action" jsonschema:"Operation to perform"`
+	Account     string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	Query       string   `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
+	Sender      string   `json:"sender,omitempty" jsonschema:"Sender name or email address"`
+	After       string   `json:"after,omitempty" jsonschema:"Earliest received date in YYYY-MM-DD format"`
+	Before      string   `json:"before,omitempty" jsonschema:"Latest received date, inclusive, in YYYY-MM-DD format"`
+	Folder      string   `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref"`
+	Limit       int      `json:"limit,omitempty" jsonschema:"Maximum results; search defaults to 10 and caps at 25; folders defaults to 25 and caps at 100"`
+	PageToken   string   `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from the preceding matching call; when set, other paging filters are ignored"`
+	MessageRef  string   `json:"message_ref,omitempty" jsonschema:"Compact message_ref returned by the search action"`
+	Parent      string   `json:"parent,omitempty" jsonschema:"Canonical folder name or compact folder_ref; used by the folders action"`
+	Recursive   bool     `json:"recursive,omitempty" jsonschema:"List all folder descendants; used by the folders action"`
+	To          []string `json:"to,omitempty" jsonschema:"Email recipients; required by the send action"`
+	CC          []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
+	Subject     string   `json:"subject,omitempty" jsonschema:"Message subject; required by the send action"`
+	Body        string   `json:"body,omitempty" jsonschema:"Plain-text message body; required by the send action"`
+	IsRead      *bool    `json:"is_read,omitempty" jsonschema:"Read state; required by the set_read action"`
+	Destination string   `json:"destination,omitempty" jsonschema:"Destination canonical folder name or compact folder_ref; required by the move action"`
+}
 
 type SearchMailInput struct {
 	Account string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
@@ -126,10 +149,19 @@ type ListAccountsOutput struct {
 type MutableScopes struct{ Mailbox, Calendar, Contacts bool }
 
 func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable MutableScopes) {
-	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	references := newReferenceStore()
-	mcp.AddTool(server, &mcp.Tool{Name: "list_accounts", Description: "List configured Exchange account names", Annotations: readOnly},
-		func(context.Context, *mcp.CallToolRequest, ListAccountsInput) (*mcp.CallToolResult, ListAccountsOutput, error) {
+	mailActions := []string{"accounts", "search", "get", "folders"}
+	if mutable.Mailbox {
+		mailActions = append(mailActions, "send", "set_read", "move", "delete")
+	}
+	mcp.AddTool(server, actionTool[ExchangeMailInput](
+		"exchange_mail",
+		"Work with Exchange mail. Read actions: accounts, search, get, folders. Mutation actions, when available: send, set_read, move, delete. Mutation actions change external mailbox state and must only be used when the user explicitly requests that change.",
+		mailActions,
+		mutable.Mailbox,
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in ExchangeMailInput) (*mcp.CallToolResult, any, error) {
+		switch in.Action {
+		case "accounts":
 			names := make([]string, 0, len(clients))
 			for name := range clients {
 				names = append(names, name)
@@ -140,27 +172,26 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 				out.Accounts = append(out.Accounts, AccountInfo{Name: name, Default: name == defaultAccount})
 			}
 			return nil, out, nil
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "search_mail", Description: "Search an Exchange mailbox without modifying it", Annotations: readOnly},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in SearchMailInput) (*mcp.CallToolResult, SearchMailOutput, error) {
+		case "search":
+			search := SearchMailInput{Account: in.Account, Query: in.Query, Sender: in.Sender, After: in.After, Before: in.Before, Folder: in.Folder, Limit: in.Limit, Page: in.PageToken}
 			var page mailPageState
 			var err error
-			requestedAccount := in.Account
-			if in.Page != "" {
-				page, err = references.resolveMailPage(requestedAccount, in.Page)
+			requestedAccount := search.Account
+			if search.Page != "" {
+				page, err = references.resolveMailPage(requestedAccount, search.Page)
 				if err != nil {
-					return nil, SearchMailOutput{}, err
+					return nil, nil, err
 				}
 				requestedAccount = page.Account
 			}
 			client, account, err := clientFor(clients, defaultAccount, requestedAccount)
 			if err != nil {
-				return nil, SearchMailOutput{}, err
+				return nil, nil, err
 			}
-			if in.Page == "" {
-				page, err = mailPageForInput(references, account, in)
+			if search.Page == "" {
+				page, err = mailPageForInput(references, account, search)
 				if err != nil {
-					return nil, SearchMailOutput{}, err
+					return nil, nil, err
 				}
 			}
 			messages, more, err := client.Search(ctx, ews.SearchOptions{Query: page.Query, Sender: page.Sender, After: page.After, Before: page.Before, Folder: page.Folder, Limit: page.Limit, Offset: page.Offset})
@@ -170,43 +201,43 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 				out.NextPageToken = references.rememberMailPage(page)
 			}
 			return nil, out, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_message", Description: "Read one Exchange message by its compact message reference", Annotations: readOnly},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in GetMessageInput) (*mcp.CallToolResult, GetMessageOutput, error) {
+		case "get":
+			if err := requireString("message_ref", in.MessageRef); err != nil {
+				return nil, nil, err
+			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
-				return nil, GetMessageOutput{}, err
+				return nil, nil, err
 			}
-			id, err := references.resolveObject("message", account, in.Reference)
+			id, err := references.resolveObject("message", account, in.MessageRef)
 			if err != nil {
-				return nil, GetMessageOutput{}, err
+				return nil, nil, err
 			}
 			message, err := client.GetMessage(ctx, id)
 			if err != nil {
-				return nil, GetMessageOutput{}, err
+				return nil, nil, err
 			}
 			return nil, GetMessageOutput{Account: account, Message: detailedMessage(references, account, message)}, err
-		})
-	mcp.AddTool(server, &mcp.Tool{Name: "list_mail_folders", Description: "List Exchange mail folders without modifying them", Annotations: readOnly},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in ListFoldersInput) (*mcp.CallToolResult, ListFoldersOutput, error) {
+		case "folders":
+			list := ListFoldersInput{Account: in.Account, Parent: in.Parent, Recursive: in.Recursive, Limit: in.Limit, Page: in.PageToken}
 			var page folderPageState
 			var err error
-			requestedAccount := in.Account
-			if in.Page != "" {
-				page, err = references.resolveFolderPage(requestedAccount, in.Page)
+			requestedAccount := list.Account
+			if list.Page != "" {
+				page, err = references.resolveFolderPage(requestedAccount, list.Page)
 				if err != nil {
-					return nil, ListFoldersOutput{}, err
+					return nil, nil, err
 				}
 				requestedAccount = page.Account
 			}
 			client, account, err := clientFor(clients, defaultAccount, requestedAccount)
 			if err != nil {
-				return nil, ListFoldersOutput{}, err
+				return nil, nil, err
 			}
-			if in.Page == "" {
-				page, err = folderPageForInput(references, account, in)
+			if list.Page == "" {
+				page, err = folderPageForInput(references, account, list)
 				if err != nil {
-					return nil, ListFoldersOutput{}, err
+					return nil, nil, err
 				}
 			}
 			folders, more, err := client.ListFolders(ctx, ews.ListFolderOptions{Parent: page.Parent, Recursive: page.Recursive, Limit: page.Limit, Offset: page.Offset})
@@ -216,77 +247,124 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 				out.NextPageToken = references.rememberFolderPage(page)
 			}
 			return nil, out, err
-		})
-	if mutable.Mailbox {
-		nondestructive := false
-		destructive := true
-		mcp.AddTool(server, &mcp.Tool{Name: "send_mail", Description: "Send a new plain-text email and save a copy in Sent Items",
-			Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive}},
-			func(ctx context.Context, _ *mcp.CallToolRequest, in SendMailInput) (*mcp.CallToolResult, MailMutationOutput, error) {
-				client, account, err := clientFor(clients, defaultAccount, in.Account)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				id, err := client.SendMail(ctx, in.To, in.CC, in.Subject, in.Body)
-				reference := ""
-				if id != "" {
-					reference = references.rememberObject("message", account, id)
-				}
-				return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: reference}, err
-			})
-		mcp.AddTool(server, &mcp.Tool{Name: "set_message_read", Description: "Mark an Exchange message as read or unread",
-			Annotations: &mcp.ToolAnnotations{DestructiveHint: &nondestructive, IdempotentHint: true}},
-			func(ctx context.Context, _ *mcp.CallToolRequest, in SetReadInput) (*mcp.CallToolResult, MailMutationOutput, error) {
-				client, account, err := clientFor(clients, defaultAccount, in.Account)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				id, err := references.resolveObject("message", account, in.Reference)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				err = client.SetMessageRead(ctx, id, in.IsRead)
-				return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: in.Reference}, err
-			})
-		mcp.AddTool(server, &mcp.Tool{Name: "move_message", Description: "Move an Exchange message to another mailbox folder",
-			Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-			func(ctx context.Context, _ *mcp.CallToolRequest, in MoveMessageInput) (*mcp.CallToolResult, MailMutationOutput, error) {
-				client, account, err := clientFor(clients, defaultAccount, in.Account)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				id, err := references.resolveObject("message", account, in.Reference)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				destination, err := resolveFolderReference(references, account, in.Destination)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				movedID, err := client.MoveMessage(ctx, id, destination)
-				reference := ""
-				if movedID != "" {
-					reference = references.rememberObject("message", account, movedID)
-				}
-				return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: reference}, err
-			})
-		mcp.AddTool(server, &mcp.Tool{Name: "delete_message", Description: "Move an Exchange message to Deleted Items",
-			Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive}},
-			func(ctx context.Context, _ *mcp.CallToolRequest, in MessageIDInput) (*mcp.CallToolResult, MailMutationOutput, error) {
-				client, account, err := clientFor(clients, defaultAccount, in.Account)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				id, err := references.resolveObject("message", account, in.Reference)
-				if err != nil {
-					return nil, MailMutationOutput{}, err
-				}
-				err = client.DeleteMessage(ctx, id)
-				return nil, MailMutationOutput{Account: account, Success: err == nil}, err
-			})
-	}
+		case "send":
+			if !mutable.Mailbox {
+				return nil, nil, errors.New("exchange_mail action send is disabled")
+			}
+			if len(in.To) == 0 || strings.TrimSpace(in.Subject) == "" || strings.TrimSpace(in.Body) == "" {
+				return nil, nil, errors.New("send requires to, subject, and body")
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			id, err := client.SendMail(ctx, in.To, in.CC, in.Subject, in.Body)
+			reference := ""
+			if id != "" {
+				reference = references.rememberObject("message", account, id)
+			}
+			return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: reference}, err
+		case "set_read":
+			if !mutable.Mailbox {
+				return nil, nil, errors.New("exchange_mail action set_read is disabled")
+			}
+			if err := requireString("message_ref", in.MessageRef); err != nil || in.IsRead == nil {
+				return nil, nil, errors.New("set_read requires message_ref and is_read")
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			id, err := references.resolveObject("message", account, in.MessageRef)
+			if err != nil {
+				return nil, nil, err
+			}
+			err = client.SetMessageRead(ctx, id, *in.IsRead)
+			return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: in.MessageRef}, err
+		case "move":
+			if !mutable.Mailbox {
+				return nil, nil, errors.New("exchange_mail action move is disabled")
+			}
+			if err := requireStrings(map[string]string{"message_ref": in.MessageRef, "destination": in.Destination}); err != nil {
+				return nil, nil, err
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			id, err := references.resolveObject("message", account, in.MessageRef)
+			if err != nil {
+				return nil, nil, err
+			}
+			destination, err := resolveFolderReference(references, account, in.Destination)
+			if err != nil {
+				return nil, MailMutationOutput{}, err
+			}
+			movedID, err := client.MoveMessage(ctx, id, destination)
+			reference := ""
+			if movedID != "" {
+				reference = references.rememberObject("message", account, movedID)
+			}
+			return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: reference}, err
+		case "delete":
+			if !mutable.Mailbox {
+				return nil, nil, errors.New("exchange_mail action delete is disabled")
+			}
+			if err := requireString("message_ref", in.MessageRef); err != nil {
+				return nil, nil, err
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			id, err := references.resolveObject("message", account, in.MessageRef)
+			if err != nil {
+				return nil, nil, err
+			}
+			err = client.DeleteMessage(ctx, id)
+			return nil, MailMutationOutput{Account: account, Success: err == nil}, err
+		default:
+			return nil, nil, fmt.Errorf("unsupported exchange_mail action %q", in.Action)
+		}
+	})
 	registerCalendarTools(server, clients, defaultAccount, mutable.Calendar)
 	registerContactTools(server, clients, defaultAccount, mutable.Contacts)
+}
+
+func actionTool[Input any](name, description string, actions []string, mutable bool) *mcp.Tool {
+	schema, err := jsonschema.For[Input](nil)
+	if err != nil {
+		panic(fmt.Sprintf("build %s input schema: %v", name, err))
+	}
+	action := schema.Properties["action"]
+	action.Enum = make([]any, 0, len(actions))
+	for _, value := range actions {
+		action.Enum = append(action.Enum, value)
+	}
+	destructive := mutable
+	openWorld := true
+	return &mcp.Tool{
+		Name:        name,
+		Description: description,
+		InputSchema: schema,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !mutable, DestructiveHint: &destructive, OpenWorldHint: &openWorld},
+	}
+}
+
+func requireString(name, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s is required", name)
+	}
+	return nil
+}
+
+func requireStrings(values map[string]string) error {
+	for name, value := range values {
+		if err := requireString(name, value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func clampLimit(value, defaultValue, maximum int) int {
