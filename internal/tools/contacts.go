@@ -2,9 +2,11 @@ package tools
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"example.com/exchange-mcp/internal/ews"
@@ -31,8 +33,7 @@ type ExchangeContactsInput struct {
 	Email3        string `json:"email_3,omitempty"`
 	Notes         string `json:"notes,omitempty"`
 	Birthday      string `json:"birthday,omitempty" jsonschema:"Birthday as an ISO 8601 date or timestamp"`
-	ContentType   string `json:"content_type,omitempty" jsonschema:"Image media type; defaults to image/jpeg"`
-	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Base64-encoded image, maximum 5 MiB decoded; required by set_photo"`
+	Path          string `json:"path,omitempty" jsonschema:"Absolute local path to a JPEG, PNG, or GIF photo, maximum 5 MiB; required by set_photo. Pass the path directly and never copy image bytes or base64 through the model."`
 }
 
 type SearchContactsInput struct {
@@ -74,18 +75,6 @@ type ContactPhotoInput struct {
 	Account string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
 	ID      string `json:"id" jsonschema:"Opaque EWS contact item ID"`
 }
-type SetContactPhotoInput struct {
-	Account       string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
-	ID            string `json:"id"`
-	ContentType   string `json:"content_type,omitempty" jsonschema:"Image media type; defaults to image/jpeg"`
-	ContentBase64 string `json:"content_base64" jsonschema:"Base64-encoded image, maximum 5 MiB decoded"`
-}
-type ContactPhotoOutput struct {
-	Account       string `json:"account"`
-	Name          string `json:"name"`
-	ContentType   string `json:"content_type"`
-	ContentBase64 string `json:"content_base64"`
-}
 
 func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable bool) {
 	actions := []string{"search", "get", "get_photo"}
@@ -94,7 +83,7 @@ func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, de
 	}
 	mcp.AddTool(server, actionTool[ExchangeContactsInput](
 		"exchange_contacts",
-		"Work with Exchange contacts. Read actions: search, get, get_photo. Mutation actions, when available: create, update, delete, set_photo, delete_photo. Mutation actions change external contact data and must only be used when the user explicitly requests that change.",
+		"Work with Exchange contacts. Read actions: search, get, get_photo. Mutation actions, when available: create, update, delete, set_photo, delete_photo. Mutation actions change external contact data and must only be used when the user explicitly requests that change. set_photo reads a local image directly from an absolute path; never copy image bytes or base64 through the model.",
 		actions,
 		mutable,
 	), func(ctx context.Context, _ *mcp.CallToolRequest, in ExchangeContactsInput) (*mcp.CallToolResult, any, error) {
@@ -119,7 +108,13 @@ func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, de
 				return nil, ContactOutput{Account: account, Contact: item}, err
 			}
 			photo, err := client.GetContactPhoto(ctx, in.ID)
-			return nil, ContactPhotoOutput{Account: account, Name: photo.Name, ContentType: photo.ContentType, ContentBase64: base64.StdEncoding.EncodeToString(photo.Content)}, err
+			if err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{
+				&mcp.TextContent{Text: fmt.Sprintf("Contact photo %q from account %q (%s, %d bytes).", photo.Name, account, photo.ContentType, len(photo.Content))},
+				&mcp.ImageContent{Data: photo.Content, MIMEType: photo.ContentType},
+			}}, nil, nil
 		case "create", "update":
 			if !mutable {
 				return nil, nil, fmt.Errorf("exchange_contacts action %s is disabled", in.Action)
@@ -164,19 +159,43 @@ func registerContactTools(server *mcp.Server, clients map[string]*ews.Client, de
 			if !mutable {
 				return nil, nil, errors.New("exchange_contacts action set_photo is disabled")
 			}
-			if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.ContentBase64) == "" {
-				return nil, nil, errors.New("set_photo requires id and content_base64")
+			if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Path) == "" {
+				return nil, nil, errors.New("set_photo requires id and path")
+			}
+			photo, err := readContactPhoto(in.Path)
+			if err != nil {
+				return nil, nil, err
 			}
 			client, account, err := clientFor(clients, defaultAccount, in.Account)
 			if err != nil {
 				return nil, nil, err
 			}
-			err = client.SetContactPhoto(ctx, in.ID, in.ContentType, in.ContentBase64)
+			err = client.SetContactPhoto(ctx, in.ID, photo)
 			return nil, MutationOutput{Account: account, Success: err == nil, ID: in.ID}, err
 		default:
 			return nil, nil, fmt.Errorf("unsupported exchange_contacts action %q", in.Action)
 		}
 	})
+}
+
+func readContactPhoto(path string) ([]byte, error) {
+	path = strings.TrimSpace(path)
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("contact photo path must be absolute")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open contact photo: %w", err)
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, ews.MaxContactPhotoBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read contact photo: %w", err)
+	}
+	if len(content) > ews.MaxContactPhotoBytes {
+		return nil, fmt.Errorf("contact photo exceeds %d MiB", ews.MaxContactPhotoBytes>>20)
+	}
+	return content, nil
 }
 
 func contactFromResourceInput(in ExchangeContactsInput) ews.Contact {

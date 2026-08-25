@@ -78,6 +78,14 @@ func TestRegisterExposesResourceActionTools(t *testing.T) {
 				if tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint {
 					t.Fatalf("%s does not declare its external-system interaction", tool.Name)
 				}
+				if tool.Name == "exchange_contacts" {
+					if _, ok := properties["content_base64"]; ok {
+						t.Fatal("exchange_contacts still exposes token-unsafe content_base64")
+					}
+					if _, ok := properties["path"]; !ok {
+						t.Fatal("exchange_contacts does not expose set_photo path")
+					}
+				}
 			}
 		})
 	}

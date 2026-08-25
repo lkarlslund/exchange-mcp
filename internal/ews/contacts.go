@@ -1,15 +1,26 @@
 package ews
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"strconv"
 	"strings"
 )
 
 var errContactPhotoNotFound = errors.New("contact has no picture")
+
+const (
+	// MaxContactPhotoBytes is the largest photo accepted from disk or Exchange.
+	MaxContactPhotoBytes      = 5 << 20
+	maximumContactPhotoPixels = 25_000_000
+)
 
 type Contact struct {
 	ID            string `json:"id"`
@@ -144,7 +155,19 @@ func (c *Client) GetContactPhoto(ctx context.Context, id string) (Attachment, er
 	if err != nil {
 		return Attachment{}, err
 	}
-	return c.GetAttachment(ctx, attachmentID)
+	attachment, err := c.GetAttachment(ctx, attachmentID)
+	if err != nil {
+		return Attachment{}, err
+	}
+	contentType, name, err := validateContactPhoto(attachment.Content)
+	if err != nil {
+		return Attachment{}, fmt.Errorf("invalid Exchange contact photo: %w", err)
+	}
+	attachment.ContentType = contentType
+	if strings.TrimSpace(attachment.Name) == "" {
+		attachment.Name = name
+	}
+	return attachment, nil
 }
 
 func (c *Client) contactPhotoID(ctx context.Context, id string) (string, error) {
@@ -171,19 +194,13 @@ func (c *Client) contactPhotoID(ctx context.Context, id string) (string, error) 
 	return "", errContactPhotoNotFound
 }
 
-func (c *Client) SetContactPhoto(ctx context.Context, id, contentType, contentBase64 string) error {
+func (c *Client) SetContactPhoto(ctx context.Context, id string, content []byte) error {
 	if id == "" {
 		return errors.New("contact ID is required")
 	}
-	content, err := base64.StdEncoding.DecodeString(contentBase64)
+	contentType, name, err := validateContactPhoto(content)
 	if err != nil {
-		return fmt.Errorf("invalid base64 photo: %w", err)
-	}
-	if len(content) == 0 || len(content) > 5<<20 {
-		return errors.New("contact photo must be between 1 byte and 5 MiB")
-	}
-	if contentType == "" {
-		contentType = "image/jpeg"
+		return err
 	}
 	if existing, lookupErr := c.contactPhotoID(ctx, id); lookupErr == nil {
 		if err := c.deleteAttachment(ctx, existing); err != nil {
@@ -192,13 +209,43 @@ func (c *Client) SetContactPhoto(ctx context.Context, id, contentType, contentBa
 	} else if !errors.Is(lookupErr, errContactPhotoNotFound) {
 		return lookupErr
 	}
-	body := `<m:CreateAttachment><m:ParentItemId Id="` + escape(id) + `"/><m:Attachments><t:FileAttachment><t:Name>ContactPicture.jpg</t:Name><t:ContentType>` + escape(contentType) + `</t:ContentType><t:IsContactPhoto>true</t:IsContactPhoto><t:Content>` + base64.StdEncoding.EncodeToString(content) + `</t:Content></t:FileAttachment></m:Attachments></m:CreateAttachment>`
+	body := `<m:CreateAttachment><m:ParentItemId Id="` + escape(id) + `"/><m:Attachments><t:FileAttachment><t:Name>` + name + `</t:Name><t:ContentType>` + contentType + `</t:ContentType><t:IsContactPhoto>true</t:IsContactPhoto><t:Content>` + base64.StdEncoding.EncodeToString(content) + `</t:Content></t:FileAttachment></m:Attachments></m:CreateAttachment>`
 	var result createContactPhotoEnvelope
 	if err := c.do(ctx, "CreateAttachment", body, &result); err != nil {
 		return err
 	}
 	rm := result.Body.Response.ResponseMessages.Message
 	return responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText)
+}
+
+func validateContactPhoto(content []byte) (contentType, name string, err error) {
+	if len(content) == 0 || len(content) > MaxContactPhotoBytes {
+		return "", "", errors.New("contact photo must be between 1 byte and 5 MiB")
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(content))
+	if err != nil {
+		return "", "", fmt.Errorf("contact photo is not a valid JPEG, PNG, or GIF: %w", err)
+	}
+	if config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > maximumContactPhotoPixels {
+		return "", "", fmt.Errorf("contact photo dimensions %dx%d are invalid or exceed 25 megapixels", config.Width, config.Height)
+	}
+	decoded, decodedFormat, err := image.Decode(bytes.NewReader(content))
+	if err != nil {
+		return "", "", fmt.Errorf("contact photo image data is corrupt: %w", err)
+	}
+	if decodedFormat != format || decoded.Bounds().Dx() != config.Width || decoded.Bounds().Dy() != config.Height {
+		return "", "", errors.New("contact photo image data does not match its header")
+	}
+	switch format {
+	case "jpeg":
+		return "image/jpeg", "ContactPicture.jpg", nil
+	case "png":
+		return "image/png", "ContactPicture.png", nil
+	case "gif":
+		return "image/gif", "ContactPicture.gif", nil
+	default:
+		return "", "", fmt.Errorf("unsupported contact photo format %q", format)
+	}
 }
 
 func (c *Client) DeleteContactPhoto(ctx context.Context, id string) error {

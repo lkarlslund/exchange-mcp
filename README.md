@@ -65,7 +65,7 @@ Use `mutable = ["all"]` as shorthand for all three capabilities. The setting app
 
 - `mailbox` adds `send`, `set_read`, `move`, and `delete` to `exchange_mail`.
 - `calendar` adds `create`, `update`, `move`, `delete`, `respond`, `create_calendar`, and `delete_calendar` to `exchange_events`. Event creation and updates support native Exchange reminder lead times.
-- `contacts` adds `create`, `update`, `delete`, `set_photo`, and `delete_photo` to `exchange_contacts`. Contacts support notes, birthdays, three email addresses, common phone numbers, and pictures; `get_photo` is always read-only.
+- `contacts` adds `create`, `update`, `delete`, `set_photo`, and `delete_photo` to `exchange_contacts`. Contacts support notes, birthdays, three email addresses, common phone numbers, and pictures; `get_photo` is always read-only and returns native MCP image content. `set_photo` takes an absolute local `path` so image data never passes through model tokens, and accepts only fully decodable JPEG, PNG, or GIF files up to 5 MiB and 25 megapixels.
 
 When `mutable` is absent or empty, mutation tools are not registered and cannot be called.
 
