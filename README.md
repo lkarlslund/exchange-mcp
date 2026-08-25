@@ -4,7 +4,7 @@ A small Model Context Protocol server for mail, calendars, and contacts on an on
 
 The server exposes three resource-oriented tools with an `action` argument:
 
-- `exchange_mail`: `accounts`, `search`, `get`, and `folders`. Search is newest-first and returns compact metadata and previews. Date filters use inclusive `YYYY-MM-DD` values. Search and folder results use opaque `page_token` and `next_page_token` values.
+- `exchange_mail`: `accounts`, `search`, `get`, `folders`, and `download`. Search is newest-first and returns compact metadata and previews. `get` includes attachment names, sizes, media types, and opaque `attachment_ref` values. `download` saves all attachments from a `message_ref`, or selected `attachment_refs`, into an absolute local directory. Date filters use inclusive `YYYY-MM-DD` values. Search and folder results use opaque `page_token` and `next_page_token` values.
 - `exchange_events`: `calendars`, `search`, and `get`. The `calendars` action hides Deleted Items by default; pass `include_deleted: true` to include recoverable calendars marked with `deleted: true`.
 - `exchange_contacts`: `search`, `get`, and `get_photo`.
 
@@ -63,7 +63,7 @@ mutable = ["mailbox", "calendar", "contacts"]
 
 Use `mutable = ["all"]` as shorthand for all three capabilities. The setting applies to every configured account. Supported scopes and additional actions are:
 
-- `mailbox` adds `send`, `set_read`, `move`, and `delete` to `exchange_mail`.
+- `mailbox` adds `send`, `set_read`, `move`, and `delete` to `exchange_mail`. `send` accepts an `attachments` array containing multiple absolute local file paths; the server reads and uploads those files directly so their contents do not pass through model tokens.
 - `calendar` adds `create`, `update`, `move`, `delete`, `respond`, `create_calendar`, and `delete_calendar` to `exchange_events`. Event creation and updates support native Exchange reminder lead times.
 - `contacts` adds `create`, `update`, `delete`, `set_photo`, and `delete_photo` to `exchange_contacts`. Contacts support notes, birthdays, three email addresses, common phone numbers, and pictures; `get_photo` is always read-only and returns native MCP image content. `set_photo` takes an absolute local `path` so image data never passes through model tokens, and accepts only fully decodable JPEG, PNG, or GIF files up to 5 MiB and 25 megapixels.
 
@@ -72,6 +72,8 @@ When `mutable` is absent or empty, mutation tools are not registered and cannot 
 Account names are passed to every account-specific tool through its optional `account` argument. If no account is supplied, `default_account` is used.
 
 Mail tools expose compact `msg_...` and `folder_...` references instead of raw EWS IDs. Pass these references to subsequent mail tools. References and page tokens are scoped to an account and to the lifetime of the MCP server process; repeat the search or folder listing if a reference has expired after a restart.
+
+Attachment metadata uses compact `attachment_...` references under the same lifetime and account rules. Downloads create owner-only files, preserve the Exchange filename safely, choose a numbered filename rather than overwriting an existing file, and return the exact saved paths. A call supports up to 20 files, 25 MiB per file, and 50 MiB in total.
 
 TLS certificate validation is mandatory by default. `--insecure-skip-verify` exists only for isolated testing and should not be used in production.
 

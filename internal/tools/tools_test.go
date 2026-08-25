@@ -19,7 +19,7 @@ func TestRegisterExposesResourceActionTools(t *testing.T) {
 		{
 			name: "read only",
 			want: map[string][]string{
-				"exchange_mail":     {"accounts", "search", "get", "folders"},
+				"exchange_mail":     {"accounts", "search", "get", "folders", "download"},
 				"exchange_events":   {"calendars", "search", "get"},
 				"exchange_contacts": {"search", "get", "get_photo"},
 			},
@@ -28,7 +28,7 @@ func TestRegisterExposesResourceActionTools(t *testing.T) {
 			name:    "mutable",
 			mutable: MutableScopes{Mailbox: true, Calendar: true, Contacts: true},
 			want: map[string][]string{
-				"exchange_mail":     {"accounts", "search", "get", "folders", "send", "set_read", "move", "delete"},
+				"exchange_mail":     {"accounts", "search", "get", "folders", "download", "send", "set_read", "move", "delete"},
 				"exchange_events":   {"calendars", "search", "get", "create", "update", "delete", "respond", "move", "create_calendar", "delete_calendar"},
 				"exchange_contacts": {"search", "get", "get_photo", "create", "update", "delete", "set_photo", "delete_photo"},
 			},
@@ -84,6 +84,15 @@ func TestRegisterExposesResourceActionTools(t *testing.T) {
 					}
 					if _, ok := properties["path"]; !ok {
 						t.Fatal("exchange_contacts does not expose set_photo path")
+					}
+				}
+				if tool.Name == "exchange_mail" {
+					attachments := properties["attachments"].(map[string]any)
+					if attachments["type"] == "string" {
+						t.Fatal("exchange_mail attachments is not an array")
+					}
+					if _, ok := properties["attachment_refs"]; !ok {
+						t.Fatal("exchange_mail does not expose attachment_refs")
 					}
 				}
 			}

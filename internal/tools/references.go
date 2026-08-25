@@ -110,7 +110,7 @@ func (s *referenceStore) put(reference string, entry referenceEntry) {
 
 func shortReference(kind, account, exchangeID string) string {
 	sum := sha256.Sum256([]byte(kind + "\x00" + account + "\x00" + exchangeID))
-	prefix := map[string]string{"message": "msg_", "folder": "folder_"}[kind]
+	prefix := map[string]string{"message": "msg_", "folder": "folder_", "attachment": "attachment_"}[kind]
 	return prefix + base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 

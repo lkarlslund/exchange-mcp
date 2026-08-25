@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const MaxMailAttachmentBytes = 25 << 20
+
 type Attachment struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -49,7 +51,8 @@ func (c *Client) GetAttachment(ctx context.Context, attachmentID string) (Attach
 	body := `<m:GetAttachment><m:AttachmentShape/><m:AttachmentIds><t:AttachmentId Id="` +
 		escape(attachmentID) + `"/></m:AttachmentIds></m:GetAttachment>`
 	var result getAttachmentEnvelope
-	if err := c.do(ctx, "GetAttachment", body, &result); err != nil {
+	// Base64 and the SOAP envelope add roughly one third to the binary size.
+	if err := c.doWithLimit(ctx, "GetAttachment", body, &result, (MaxMailAttachmentBytes*4/3)+(1<<20)); err != nil {
 		return Attachment{}, err
 	}
 	rm := result.Body.Response.ResponseMessages.Message
@@ -63,6 +66,9 @@ func (c *Client) GetAttachment(ctx context.Context, attachmentID string) (Attach
 	content, err := base64.StdEncoding.DecodeString(strings.TrimSpace(file.ContentBase64))
 	if err != nil {
 		return Attachment{}, fmt.Errorf("decode attachment %q: %w", file.Name, err)
+	}
+	if len(content) > MaxMailAttachmentBytes {
+		return Attachment{}, fmt.Errorf("attachment %q exceeds %d MiB", file.Name, MaxMailAttachmentBytes>>20)
 	}
 	attachment := file.attachment()
 	attachment.Content = content

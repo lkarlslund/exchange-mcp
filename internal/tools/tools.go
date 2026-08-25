@@ -13,24 +13,26 @@ import (
 )
 
 type ExchangeMailInput struct {
-	Action      string   `json:"action" jsonschema:"Operation to perform"`
-	Account     string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
-	Query       string   `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
-	Sender      string   `json:"sender,omitempty" jsonschema:"Sender name or email address"`
-	After       string   `json:"after,omitempty" jsonschema:"Earliest received date in YYYY-MM-DD format"`
-	Before      string   `json:"before,omitempty" jsonschema:"Latest received date, inclusive, in YYYY-MM-DD format"`
-	Folder      string   `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref"`
-	Limit       int      `json:"limit,omitempty" jsonschema:"Maximum results; search defaults to 10 and caps at 25; folders defaults to 25 and caps at 100"`
-	PageToken   string   `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from the preceding matching call; when set, other paging filters are ignored"`
-	MessageRef  string   `json:"message_ref,omitempty" jsonschema:"Compact message_ref returned by the search action"`
-	Parent      string   `json:"parent,omitempty" jsonschema:"Canonical folder name or compact folder_ref; used by the folders action"`
-	Recursive   bool     `json:"recursive,omitempty" jsonschema:"List all folder descendants; used by the folders action"`
-	To          []string `json:"to,omitempty" jsonschema:"Email recipients; required by the send action"`
-	CC          []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
-	Subject     string   `json:"subject,omitempty" jsonschema:"Message subject; required by the send action"`
-	Body        string   `json:"body,omitempty" jsonschema:"Plain-text message body; required by the send action"`
-	IsRead      *bool    `json:"is_read,omitempty" jsonschema:"Read state; required by the set_read action"`
-	Destination string   `json:"destination,omitempty" jsonschema:"Destination canonical folder name or compact folder_ref; required by the move action"`
+	Action         string   `json:"action" jsonschema:"Operation to perform"`
+	Account        string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	Query          string   `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
+	Sender         string   `json:"sender,omitempty" jsonschema:"Sender name or email address"`
+	After          string   `json:"after,omitempty" jsonschema:"Earliest received date in YYYY-MM-DD format"`
+	Before         string   `json:"before,omitempty" jsonschema:"Latest received date, inclusive, in YYYY-MM-DD format"`
+	Folder         string   `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref"`
+	Limit          int      `json:"limit,omitempty" jsonschema:"Maximum results; search defaults to 10 and caps at 25; folders defaults to 25 and caps at 100"`
+	PageToken      string   `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from the preceding matching call; when set, other paging filters are ignored"`
+	MessageRef     string   `json:"message_ref,omitempty" jsonschema:"Compact message_ref returned by the search action"`
+	AttachmentRefs []string `json:"attachment_refs,omitempty" jsonschema:"Compact attachment_ref values returned by get; used by download to select attachments"`
+	Attachments    []string `json:"attachments,omitempty" jsonschema:"Absolute local file paths to attach; send accepts multiple paths and reads the files directly without passing their contents through model tokens"`
+	Destination    string   `json:"destination,omitempty" jsonschema:"For download, an absolute existing local directory where attachments are saved; for move, a canonical folder name or compact folder_ref"`
+	Parent         string   `json:"parent,omitempty" jsonschema:"Canonical folder name or compact folder_ref; used by the folders action"`
+	Recursive      bool     `json:"recursive,omitempty" jsonschema:"List all folder descendants; used by the folders action"`
+	To             []string `json:"to,omitempty" jsonschema:"Email recipients; required by the send action"`
+	CC             []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
+	Subject        string   `json:"subject,omitempty" jsonschema:"Message subject; required by the send action"`
+	Body           string   `json:"body,omitempty" jsonschema:"Plain-text message body; required by the send action"`
+	IsRead         *bool    `json:"is_read,omitempty" jsonschema:"Read state; required by the set_read action"`
 }
 
 type SearchMailInput struct {
@@ -68,8 +70,26 @@ type GetMessageInput struct {
 
 type MailMessage struct {
 	MailSummary
-	Body     string `json:"body,omitempty"`
-	BodyType string `json:"body_type,omitempty"`
+	Body        string              `json:"body,omitempty"`
+	BodyType    string              `json:"body_type,omitempty"`
+	Attachments []AttachmentSummary `json:"attachments,omitempty"`
+}
+
+type AttachmentSummary struct {
+	Reference   string `json:"attachment_ref"`
+	Name        string `json:"name"`
+	ContentType string `json:"content_type,omitempty"`
+	Size        int    `json:"size,omitempty"`
+}
+
+type DownloadedAttachment struct {
+	AttachmentSummary
+	Path string `json:"path"`
+}
+
+type DownloadAttachmentsOutput struct {
+	Account     string                 `json:"account"`
+	Attachments []DownloadedAttachment `json:"attachments"`
 }
 
 type GetMessageOutput struct {
@@ -101,11 +121,12 @@ type ListFoldersOutput struct {
 }
 
 type SendMailInput struct {
-	Account string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
-	To      []string `json:"to" jsonschema:"Email addresses of the recipients"`
-	CC      []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
-	Subject string   `json:"subject" jsonschema:"Message subject"`
-	Body    string   `json:"body" jsonschema:"Plain-text message body"`
+	Account     string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	To          []string `json:"to" jsonschema:"Email addresses of the recipients"`
+	CC          []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
+	Subject     string   `json:"subject" jsonschema:"Message subject"`
+	Body        string   `json:"body" jsonschema:"Plain-text message body"`
+	Attachments []string `json:"attachments,omitempty" jsonschema:"Absolute local file paths to attach"`
 }
 
 type MessageIDInput struct {
@@ -126,9 +147,10 @@ type MoveMessageInput struct {
 }
 
 type MailMutationOutput struct {
-	Account   string `json:"account"`
-	Success   bool   `json:"success"`
-	Reference string `json:"message_ref,omitempty"`
+	Account         string `json:"account"`
+	Success         bool   `json:"success"`
+	Reference       string `json:"message_ref,omitempty"`
+	AttachmentCount int    `json:"attachment_count,omitempty"`
 }
 
 type MutationOutput struct {
@@ -150,13 +172,13 @@ type MutableScopes struct{ Mailbox, Calendar, Contacts bool }
 
 func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable MutableScopes) {
 	references := newReferenceStore()
-	mailActions := []string{"accounts", "search", "get", "folders"}
+	mailActions := []string{"accounts", "search", "get", "folders", "download"}
 	if mutable.Mailbox {
 		mailActions = append(mailActions, "send", "set_read", "move", "delete")
 	}
 	mcp.AddTool(server, actionTool[ExchangeMailInput](
 		"exchange_mail",
-		"Work with Exchange mail. Read actions: accounts, search, get, folders. Mutation actions, when available: send, set_read, move, delete. Mutation actions change external mailbox state and must only be used when the user explicitly requests that change.",
+		"Work with Exchange mail. Read/export actions: accounts, search, get, folders, download. get returns attachment metadata and compact attachment_ref values. download saves every attachment from message_ref or selected attachment_refs into an absolute local destination directory. Mutation actions, when available: send, set_read, move, delete. send accepts multiple absolute local attachment paths. Local file contents stay outside model tokens. Mutation actions change external mailbox state and must only be used when the user explicitly requests that change.",
 		mailActions,
 		mutable.Mailbox,
 	), func(ctx context.Context, _ *mcp.CallToolRequest, in ExchangeMailInput) (*mcp.CallToolResult, any, error) {
@@ -217,7 +239,33 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 			if err != nil {
 				return nil, nil, err
 			}
-			return nil, GetMessageOutput{Account: account, Message: detailedMessage(references, account, message)}, err
+			detailed := detailedMessage(references, account, message)
+			if message.HasAttach {
+				attachments, err := client.ListAttachments(ctx, id)
+				if err != nil {
+					return nil, nil, err
+				}
+				detailed.Attachments = summarizeAttachments(references, account, attachments)
+			}
+			return nil, GetMessageOutput{Account: account, Message: detailed}, nil
+		case "download":
+			destination, err := attachmentDestination(in.Destination)
+			if err != nil {
+				return nil, nil, err
+			}
+			if (strings.TrimSpace(in.MessageRef) == "") == (len(in.AttachmentRefs) == 0) {
+				return nil, nil, errors.New("download requires exactly one of message_ref or attachment_refs")
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			attachments, err := resolveAttachmentsForDownload(ctx, client, references, account, in.MessageRef, in.AttachmentRefs)
+			if err != nil {
+				return nil, nil, err
+			}
+			downloaded, err := saveAttachments(destination, attachments)
+			return nil, DownloadAttachmentsOutput{Account: account, Attachments: downloaded}, err
 		case "folders":
 			list := ListFoldersInput{Account: in.Account, Parent: in.Parent, Recursive: in.Recursive, Limit: in.Limit, Page: in.PageToken}
 			var page folderPageState
@@ -258,12 +306,16 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 			if err != nil {
 				return nil, nil, err
 			}
-			id, err := client.SendMail(ctx, in.To, in.CC, in.Subject, in.Body)
+			attachments, err := readMailAttachments(in.Attachments)
+			if err != nil {
+				return nil, nil, err
+			}
+			id, err := client.SendMail(ctx, in.To, in.CC, in.Subject, in.Body, attachments)
 			reference := ""
 			if id != "" {
 				reference = references.rememberObject("message", account, id)
 			}
-			return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: reference}, err
+			return nil, MailMutationOutput{Account: account, Success: err == nil, Reference: reference, AttachmentCount: len(attachments)}, err
 		case "set_read":
 			if !mutable.Mailbox {
 				return nil, nil, errors.New("exchange_mail action set_read is disabled")

@@ -41,6 +41,10 @@ func New(endpoint, username, password, mailbox string, insecureSkipVerify bool) 
 }
 
 func (c *Client) do(ctx context.Context, action, body string, out any) error {
+	return c.doWithLimit(ctx, action, body, out, 16<<20)
+}
+
+func (c *Client) doWithLimit(ctx context.Context, action, body string, out any, responseLimit int64) error {
 	envelope := `<?xml version="1.0" encoding="utf-8"?>` +
 		`<s:Envelope xmlns:s="` + soapNS + `" xmlns:t="` + typesNS + `" xmlns:m="` + msgNS + `">` +
 		`<s:Header><t:RequestServerVersion Version="Exchange2016"/></s:Header><s:Body>` + body + `</s:Body></s:Envelope>`
@@ -60,10 +64,13 @@ func (c *Client) do(ctx context.Context, action, body string, out any) error {
 	if err != nil {
 		return fmt.Errorf("EWS request failed: %w", err)
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(data)) > responseLimit {
+		return fmt.Errorf("EWS response exceeds %d bytes", responseLimit)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("EWS returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))

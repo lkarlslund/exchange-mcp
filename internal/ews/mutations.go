@@ -2,15 +2,26 @@ package ews
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
-func (c *Client) SendMail(ctx context.Context, to, cc []string, subject, textBody string) (string, error) {
+type OutboundAttachment struct {
+	Name        string
+	ContentType string
+	Content     []byte
+}
+
+func (c *Client) SendMail(ctx context.Context, to, cc []string, subject, textBody string, attachments []OutboundAttachment) (string, error) {
 	if len(to) == 0 {
 		return "", errors.New("at least one recipient is required")
+	}
+	if len(attachments) > 0 {
+		return c.sendMailWithAttachments(ctx, to, cc, subject, textBody, attachments)
 	}
 	body := `<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId>` +
 		`<t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message>` +
@@ -29,6 +40,114 @@ func (c *Client) SendMail(ctx context.Context, to, cc []string, subject, textBod
 		return rm.Items.Messages[0].ItemID.ID, nil
 	}
 	return "", nil // Exchange may omit the ID for SendAndSaveCopy.
+}
+
+func (c *Client) sendMailWithAttachments(ctx context.Context, to, cc []string, subject, textBody string, attachments []OutboundAttachment) (_ string, resultErr error) {
+	draftID, changeKey, err := c.createMailDraft(ctx, to, cc, subject, textBody)
+	if err != nil {
+		return "", err
+	}
+	sent := false
+	defer func() {
+		if sent {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if cleanupErr := c.deleteItem(cleanupCtx, draftID, "HardDelete"); cleanupErr != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("discard unsent draft: %w", cleanupErr))
+		}
+	}()
+
+	draftID, changeKey, err = c.createMailAttachments(ctx, draftID, changeKey, attachments)
+	if err != nil {
+		return "", err
+	}
+	if err := c.sendDraft(ctx, draftID, changeKey); err != nil {
+		return "", err
+	}
+	sent = true
+	return "", nil
+}
+
+func (c *Client) createMailDraft(ctx context.Context, to, cc []string, subject, textBody string) (string, string, error) {
+	body := `<m:CreateItem MessageDisposition="SaveOnly"><m:SavedItemFolderId>` +
+		`<t:DistinguishedFolderId Id="drafts"/></m:SavedItemFolderId><m:Items><t:Message>` +
+		`<t:Subject>` + escape(subject) + `</t:Subject><t:Body BodyType="Text">` + escape(textBody) + `</t:Body>` +
+		mailboxesXML("ToRecipients", to) + mailboxesXML("CcRecipients", cc) +
+		`</t:Message></m:Items></m:CreateItem>`
+	var result createItemEnvelope
+	if err := c.do(ctx, "CreateItem", body, &result); err != nil {
+		return "", "", err
+	}
+	rm := result.Body.Response.ResponseMessages.Message
+	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
+		return "", "", err
+	}
+	if len(rm.Items.Messages) == 0 || rm.Items.Messages[0].ItemID.ID == "" {
+		return "", "", errors.New("exchange did not return the draft message ID")
+	}
+	itemID := rm.Items.Messages[0].ItemID
+	return itemID.ID, itemID.ChangeKey, nil
+}
+
+func (c *Client) createMailAttachments(ctx context.Context, draftID, changeKey string, attachments []OutboundAttachment) (string, string, error) {
+	var files strings.Builder
+	for _, attachment := range attachments {
+		if strings.TrimSpace(attachment.Name) == "" {
+			return "", "", errors.New("mail attachments require a name")
+		}
+		contentType := strings.TrimSpace(attachment.ContentType)
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		files.WriteString(`<t:FileAttachment><t:Name>` + escape(attachment.Name) + `</t:Name><t:ContentType>` + escape(contentType) + `</t:ContentType><t:Content>` + base64.StdEncoding.EncodeToString(attachment.Content) + `</t:Content></t:FileAttachment>`)
+	}
+	parent := `<m:ParentItemId Id="` + escape(draftID) + `"`
+	if changeKey != "" {
+		parent += ` ChangeKey="` + escape(changeKey) + `"`
+	}
+	body := `<m:CreateAttachment>` + parent + `/><m:Attachments>` + files.String() + `</m:Attachments></m:CreateAttachment>`
+	var result createMailAttachmentsEnvelope
+	if err := c.do(ctx, "CreateAttachment", body, &result); err != nil {
+		return "", "", err
+	}
+	responseMessages := result.Body.Response.ResponseMessages.Messages
+	if len(responseMessages) == 0 {
+		return "", "", errors.New("exchange did not return attachment metadata")
+	}
+	for _, responseMessage := range responseMessages {
+		if err := responseError(responseMessage.ResponseClass, responseMessage.ResponseCode, responseMessage.MessageText); err != nil {
+			return "", "", err
+		}
+		if len(responseMessage.Attachments.Files) == 0 {
+			return "", "", errors.New("exchange did not return attachment metadata")
+		}
+		for _, file := range responseMessage.Attachments.Files {
+			root := file.AttachmentID
+			if root.RootItemID != "" {
+				draftID = root.RootItemID
+			}
+			if root.RootItemChangeKey != "" {
+				changeKey = root.RootItemChangeKey
+			}
+		}
+	}
+	return draftID, changeKey, nil
+}
+
+func (c *Client) sendDraft(ctx context.Context, draftID, changeKey string) error {
+	item := `<t:ItemId Id="` + escape(draftID) + `"`
+	if changeKey != "" {
+		item += ` ChangeKey="` + escape(changeKey) + `"`
+	}
+	body := `<m:SendItem SaveItemToFolder="true"><m:ItemIds>` + item + `/></m:ItemIds><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId></m:SendItem>`
+	var result sendItemEnvelope
+	if err := c.do(ctx, "SendItem", body, &result); err != nil {
+		return err
+	}
+	rm := result.Body.Response.ResponseMessages.Message
+	return responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText)
 }
 
 func (c *Client) SetMessageRead(ctx context.Context, id string, isRead bool) error {
@@ -76,8 +195,11 @@ func (c *Client) DeleteMessage(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("message ID is required")
 	}
-	body := `<m:DeleteItem DeleteType="MoveToDeletedItems"><m:ItemIds><t:ItemId Id="` +
-		escape(id) + `"/></m:ItemIds></m:DeleteItem>`
+	return c.deleteItem(ctx, id, "MoveToDeletedItems")
+}
+
+func (c *Client) deleteItem(ctx context.Context, id, deleteType string) error {
+	body := `<m:DeleteItem DeleteType="` + deleteType + `"><m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:DeleteItem>`
 	var result deleteItemEnvelope
 	if err := c.do(ctx, "DeleteItem", body, &result); err != nil {
 		return err
@@ -146,5 +268,38 @@ type deleteItemEnvelope struct {
 				Message mutationResponse `xml:"DeleteItemResponseMessage"`
 			} `xml:"ResponseMessages"`
 		} `xml:"DeleteItemResponse"`
+	} `xml:"Body"`
+}
+
+type createMailAttachmentsEnvelope struct {
+	Body struct {
+		Response struct {
+			ResponseMessages struct {
+				Messages []struct {
+					ResponseClass string `xml:"ResponseClass,attr"`
+					MessageText   string `xml:"MessageText"`
+					ResponseCode  string `xml:"ResponseCode"`
+					Attachments   struct {
+						Files []struct {
+							AttachmentID struct {
+								ID                string `xml:"Id,attr"`
+								RootItemID        string `xml:"RootItemId,attr"`
+								RootItemChangeKey string `xml:"RootItemChangeKey,attr"`
+							} `xml:"AttachmentId"`
+						} `xml:"FileAttachment"`
+					} `xml:"Attachments"`
+				} `xml:"CreateAttachmentResponseMessage"`
+			} `xml:"ResponseMessages"`
+		} `xml:"CreateAttachmentResponse"`
+	} `xml:"Body"`
+}
+
+type sendItemEnvelope struct {
+	Body struct {
+		Response struct {
+			ResponseMessages struct {
+				Message mutationResponse `xml:"SendItemResponseMessage"`
+			} `xml:"ResponseMessages"`
+		} `xml:"SendItemResponse"`
 	} `xml:"Body"`
 }

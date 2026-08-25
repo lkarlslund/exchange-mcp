@@ -187,7 +187,7 @@ func readContactPhoto(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open contact photo: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	content, err := io.ReadAll(io.LimitReader(file, ews.MaxContactPhotoBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read contact photo: %w", err)
