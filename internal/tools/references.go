@@ -29,12 +29,24 @@ type folderPageState struct {
 	Offset    int
 }
 
+type eventPageState struct {
+	Account  string
+	Calendar string
+	Start    string
+	End      string
+	Query    string
+	Limit    int
+	ResumeAt string
+	Seen     []string
+}
+
 type referenceEntry struct {
 	Kind       string
 	Account    string
 	ExchangeID string
 	MailPage   *mailPageState
 	FolderPage *folderPageState
+	EventPage  *eventPageState
 }
 
 type referenceStore struct {
@@ -93,6 +105,22 @@ func (s *referenceStore) resolveFolderPage(account, token string) (folderPageSta
 		return folderPageState{}, fmt.Errorf("folder page token %q is unknown or expired; start the listing again without a page token", token)
 	}
 	return *entry.FolderPage, nil
+}
+
+func (s *referenceStore) rememberEventPage(page eventPageState) string {
+	token := pageReference("event-page", page)
+	s.put(token, referenceEntry{Kind: "event-page", Account: page.Account, EventPage: &page})
+	return token
+}
+
+func (s *referenceStore) resolveEventPage(account, token string) (eventPageState, error) {
+	s.mu.RLock()
+	entry, ok := s.entries[token]
+	s.mu.RUnlock()
+	if !ok || entry.Kind != "event-page" || entry.EventPage == nil || (account != "" && entry.Account != account) {
+		return eventPageState{}, fmt.Errorf("event page token %q is unknown or expired; start the search again without a page token", token)
+	}
+	return *entry.EventPage, nil
 }
 
 func (s *referenceStore) put(reference string, entry referenceEntry) {

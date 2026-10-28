@@ -7,8 +7,33 @@ import (
 	"testing"
 
 	"example.com/exchange-mcp/internal/ews"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestExchangeEventsSchemaExposesSearchAndPatchFields(t *testing.T) {
+	schema, err := jsonschema.For[ExchangeEventsInput](nil)
+	if err != nil {
+		t.Fatalf("build schema: %v", err)
+	}
+	for _, name := range []string{"query", "page_token", "limit", "send_meeting_updates", "location", "is_all_day"} {
+		if _, ok := schema.Properties[name]; !ok {
+			t.Fatalf("schema is missing property %q", name)
+		}
+	}
+	// update is a patch, so no per-event field may be schema-required; the
+	// handler enforces what each individual action needs.
+	for _, name := range []string{"subject", "start", "end", "location", "body", "is_all_day", "reminder_minutes_before_start"} {
+		if slices.Contains(schema.Required, name) {
+			t.Errorf("%s is schema-required, which would force callers to resupply unchanged values", name)
+		}
+	}
+	for _, name := range []string{"action"} {
+		if !slices.Contains(schema.Required, name) {
+			t.Errorf("%s should be schema-required", name)
+		}
+	}
+}
 
 func TestRegisterExposesResourceActionTools(t *testing.T) {
 	tests := []struct {

@@ -379,7 +379,7 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 			return nil, nil, fmt.Errorf("unsupported exchange_mail action %q", in.Action)
 		}
 	})
-	registerCalendarTools(server, clients, defaultAccount, mutable.Calendar)
+	registerCalendarTools(server, clients, defaultAccount, mutable.Calendar, references)
 	registerContactTools(server, clients, defaultAccount, mutable.Contacts)
 }
 
