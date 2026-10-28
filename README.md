@@ -74,6 +74,8 @@ Account names are passed to every account-specific tool through its optional `ac
 
 Mail tools expose compact `msg_...` and `folder_...` references instead of raw EWS IDs. Pass these references to subsequent mail tools. References and page tokens are scoped to an account and to the lifetime of the MCP server process; repeat the search or folder listing if a reference has expired after a restart.
 
+Mail search date filters take a `YYYY-MM-DD` date or an RFC3339 timestamp, so `after: "2026-10-28T08:00:00+01:00"` narrows to a time of day. A date-only `before` names a whole day and is inclusive of it: the tool sends the next midnight with an exclusive `<`, because Exchange reads `received:<=2026-02-01` as midnight at the start of that date. A date-only value is sent unqualified and Exchange reads it in the mailbox timezone; a timestamp keeps the offset given.
+
 Calendar tools follow the same rules with `evt_...` and `cal_...` references, which are returned alongside the raw EWS IDs so a call can keep working after a restart, and are accepted anywhere an event `id`, a `calendar`, or a move `destination` is taken. Pass `timezone` with an IANA name such as `Europe/Copenhagen` to `search`, `get`, `create`, and `update` to receive `start_local` and `end_local` rendered in that zone, for example `Thu 2026-11-05 16:00 CET`; `start` and `end` stay UTC, as EWS returns them.
 
 Attachment metadata uses compact `attachment_...` references under the same lifetime and account rules. Downloads create owner-only files, preserve the Exchange filename safely, choose a numbered filename rather than overwriting an existing file, and return the exact saved paths. A call supports up to 20 files, 25 MiB per file, and 50 MiB in total.

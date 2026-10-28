@@ -153,6 +153,14 @@ func (c *Client) ListFolders(ctx context.Context, opts ListFolderOptions) ([]Fol
 	return folders, !rm.RootFolder.IncludesLastItemInRange, nil
 }
 
+// searchBound is a parsed received-date filter: the timestamp plus the AQS
+// literal to send, which keeps a plain date in the form Exchange reads in the
+// mailbox timezone.
+type searchBound struct {
+	literal string
+	at      time.Time
+}
+
 func buildAQS(opts SearchOptions) (string, error) {
 	parts := make([]string, 0, 4)
 	if opts.Query != "" {
@@ -161,35 +169,50 @@ func buildAQS(opts SearchOptions) (string, error) {
 	if opts.Sender != "" {
 		parts = append(parts, `from:"`+strings.ReplaceAll(opts.Sender, `"`, ``)+`"`)
 	}
-	after, err := parseSearchDate("after", opts.After)
+	after, err := parseSearchBound("after", opts.After, false)
 	if err != nil {
 		return "", err
 	}
-	before, err := parseSearchDate("before", opts.Before)
+	before, err := parseSearchBound("before", opts.Before, true)
 	if err != nil {
 		return "", err
 	}
-	if !after.IsZero() && !before.IsZero() && after.After(before) {
-		return "", fmt.Errorf("after must not be later than before")
+	if !after.at.IsZero() && !before.at.IsZero() && !after.at.Before(before.at) {
+		return "", fmt.Errorf("after must be earlier than before")
 	}
 	if opts.After != "" {
-		parts = append(parts, "received:>="+opts.After)
+		parts = append(parts, "received:>="+after.literal)
 	}
 	if opts.Before != "" {
-		parts = append(parts, "received:<="+opts.Before)
+		parts = append(parts, "received:<"+before.literal)
 	}
 	return strings.Join(parts, " AND "), nil
 }
 
-func parseSearchDate(name, value string) (time.Time, error) {
+// parseSearchBound accepts a YYYY-MM-DD date or an RFC3339 timestamp.
+//
+// A date-only bound names a whole day, not an instant, so the upper bound is
+// the following midnight with an exclusive <. Exchange reads received:<= as
+// midnight at the start of that date, so the inclusive form silently dropped
+// every message received during the final day. A date-only value is sent
+// unqualified, which Exchange interprets in the mailbox timezone; a full
+// timestamp keeps the offset the caller supplied.
+func parseSearchBound(name, value string, upper bool) (searchBound, error) {
 	if value == "" {
-		return time.Time{}, nil
+		return searchBound{}, nil
 	}
-	parsed, err := time.Parse(time.DateOnly, value)
+	if day, err := time.Parse(time.DateOnly, value); err == nil {
+		if !upper {
+			return searchBound{literal: value, at: day}, nil
+		}
+		next := day.AddDate(0, 0, 1)
+		return searchBound{literal: next.Format(time.DateOnly), at: next}, nil
+	}
+	at, err := time.Parse(time.RFC3339, value)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%s must use YYYY-MM-DD format: %w", name, err)
+		return searchBound{}, fmt.Errorf("%s must be a YYYY-MM-DD date or an RFC3339 timestamp such as 2026-10-28T10:00:00Z: %w", name, err)
 	}
-	return parsed, nil
+	return searchBound{literal: at.Format(time.RFC3339), at: at}, nil
 }
 
 var distinguishedMailFolders = map[string]bool{

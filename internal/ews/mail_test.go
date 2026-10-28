@@ -15,7 +15,34 @@ func TestBuildAQS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildAQS() error = %v", err)
 	}
-	want := `subject:invoice AND from:"person@example.com" AND received:>=2026-01-01 AND received:<=2026-02-01`
+	want := `subject:invoice AND from:"person@example.com" AND received:>=2026-01-01 AND received:<2026-02-02`
+	if got != want {
+		t.Fatalf("buildAQS() = %q, want %q", got, want)
+	}
+}
+
+// A date-only upper bound names a whole day. Exchange reads received:<=2026-02-01
+// as midnight at the start of that date, which dropped every message received
+// during the named day, so the bound is the next midnight, exclusive.
+func TestBuildAQSIncludesTheWholeFinalDay(t *testing.T) {
+	got, err := buildAQS(SearchOptions{After: "2026-02-01", Before: "2026-02-01"})
+	if err != nil {
+		t.Fatalf("buildAQS() error = %v", err)
+	}
+	if want := `received:>=2026-02-01 AND received:<2026-02-02`; got != want {
+		t.Fatalf("buildAQS() = %q, want %q", got, want)
+	}
+	if _, err := buildAQS(SearchOptions{After: "2026-02-02", Before: "2026-02-01"}); err == nil {
+		t.Fatal("an empty range unexpectedly succeeded")
+	}
+}
+
+func TestBuildAQSAcceptsTimestamps(t *testing.T) {
+	got, err := buildAQS(SearchOptions{After: "2026-10-28T08:00:00+01:00", Before: "2026-10-28T10:30:00Z"})
+	if err != nil {
+		t.Fatalf("buildAQS() error = %v", err)
+	}
+	want := `received:>=2026-10-28T08:00:00+01:00 AND received:<2026-10-28T10:30:00Z`
 	if got != want {
 		t.Fatalf("buildAQS() = %q, want %q", got, want)
 	}

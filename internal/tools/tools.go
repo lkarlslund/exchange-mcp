@@ -17,8 +17,8 @@ type ExchangeMailInput struct {
 	Account        string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
 	Query          string   `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
 	Sender         string   `json:"sender,omitempty" jsonschema:"Sender name or email address"`
-	After          string   `json:"after,omitempty" jsonschema:"Earliest received date in YYYY-MM-DD format"`
-	Before         string   `json:"before,omitempty" jsonschema:"Latest received date, inclusive, in YYYY-MM-DD format"`
+	After          string   `json:"after,omitempty" jsonschema:"Earliest received date as YYYY-MM-DD, or an RFC3339 timestamp such as 2026-10-28T08:00:00Z for time-of-day precision"`
+	Before         string   `json:"before,omitempty" jsonschema:"Latest received date, inclusive of that whole day, as YYYY-MM-DD, or an RFC3339 timestamp"`
 	Folder         string   `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref"`
 	Limit          int      `json:"limit,omitempty" jsonschema:"Maximum results; search defaults to 10 and caps at 25; folders defaults to 25 and caps at 100"`
 	PageToken      string   `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from the preceding matching call; when set, other paging filters are ignored"`
@@ -39,8 +39,8 @@ type SearchMailInput struct {
 	Account string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
 	Query   string `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
 	Sender  string `json:"sender,omitempty" jsonschema:"Sender name or email address"`
-	After   string `json:"after,omitempty" jsonschema:"Earliest received date in YYYY-MM-DD format"`
-	Before  string `json:"before,omitempty" jsonschema:"Latest received date, inclusive, in YYYY-MM-DD format"`
+	After   string `json:"after,omitempty" jsonschema:"Earliest received date as YYYY-MM-DD, or an RFC3339 timestamp such as 2026-10-28T08:00:00Z for time-of-day precision"`
+	Before  string `json:"before,omitempty" jsonschema:"Latest received date, inclusive of that whole day, as YYYY-MM-DD, or an RFC3339 timestamp"`
 	Folder  string `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref from list_mail_folders; display names are not accepted"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum results from 1 to 25; defaults to 10"`
 	Page    string `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a previous search_mail call; when set, other search fields are ignored"`
