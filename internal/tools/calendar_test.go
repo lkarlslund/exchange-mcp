@@ -2,6 +2,7 @@ package tools
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,6 +102,55 @@ func TestLocalTimeIgnoresUnparseableTimestamps(t *testing.T) {
 }
 
 const longEWSID = "AAMkAGY5YzA5NmE3LTJkMDktNDM2Mi04MTlmLWRkMzQxM2U3N2MwNABGAAAAAADhNLC4YRwRS4qBbAPWn7u3BwBuIJTK18FPT6ko5Mp3uEevAAAAAAENAAAjQK8j6SlDSqjanaGRFNFJAAHDdcloAAA="
+
+func TestEventFromResourceInputCarriesRecurrence(t *testing.T) {
+	_, changed := eventFromResourceInput(ExchangeEventsInput{
+		ID: "m", Subject: ptr("Netværksmøde"),
+		Recurrence: &RecurrenceInput{Frequency: "weekly", Interval: 2, DaysOfWeek: []string{"Thursday"}},
+	})
+	if !slices.Contains(changed, "recurrence") {
+		t.Fatalf("changed = %v, want it to include recurrence", changed)
+	}
+	event, _ := eventFromResourceInput(ExchangeEventsInput{Recurrence: &RecurrenceInput{Frequency: "weekly", DaysOfWeek: []string{"Thursday"}}})
+	if event.Recurrence == nil || event.Recurrence.Frequency != "weekly" || len(event.Recurrence.DaysOfWeek) != 1 {
+		t.Fatalf("recurrence was not mapped: %+v", event.Recurrence)
+	}
+	if event, _ := eventFromResourceInput(ExchangeEventsInput{Subject: ptr("x")}); event.Recurrence != nil {
+		t.Fatalf("recurrence = %+v, want nil when not supplied", event.Recurrence)
+	}
+}
+
+func TestValidateAllOccurrences(t *testing.T) {
+	if err := validateAllOccurrences(ews.CalendarEvent{ID: "m", IsSeriesMaster: true}, true); err != nil {
+		t.Fatalf("series master error = %v, want nil", err)
+	}
+	if err := validateAllOccurrences(ews.CalendarEvent{ID: "o", IsOccurrence: true}, false); err != nil {
+		t.Fatalf("single occurrence error = %v, want nil when all_occurrences is not set", err)
+	}
+	err := validateAllOccurrences(ews.CalendarEvent{ID: "o", IsOccurrence: true}, true)
+	if err == nil || !strings.Contains(err.Error(), "series master") || !strings.Contains(err.Error(), "single occurrence") {
+		t.Fatalf("error = %v, want it to name the requirement and what the event is", err)
+	}
+}
+
+func TestEventKind(t *testing.T) {
+	tests := []struct {
+		event ews.CalendarEvent
+		want  string
+	}{
+		{ews.CalendarEvent{IsSeriesMaster: true}, "a series master"},
+		{ews.CalendarEvent{IsRecurring: true, IsOccurrence: true}, "a single occurrence"},
+		{ews.CalendarEvent{IsRecurring: true}, "a recurring series"},
+		{ews.CalendarEvent{}, "a single event"},
+	}
+	for _, test := range tests {
+		if got := eventKind(test.event); got != test.want {
+			t.Errorf("eventKind(%+v) = %q, want %q", test.event, got, test.want)
+		}
+	}
+}
+
+func ptr(value string) *string { return &value }
 
 func TestEventFromResourceInputIsAPatch(t *testing.T) {
 	location := "Eksempelvej 1, 8000 Aarhus C"

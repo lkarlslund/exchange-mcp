@@ -22,9 +22,118 @@ type CalendarEvent struct {
 	RequiredAttendees []string `json:"required_attendees,omitempty"`
 	OptionalAttendees []string `json:"optional_attendees,omitempty"`
 	IsAllDay          bool     `json:"is_all_day"`
-	ReminderIsSet     bool     `json:"reminder_is_set"`
-	ReminderMinutes   int      `json:"reminder_minutes_before_start,omitempty"`
-	ReminderSpecified bool     `json:"-"`
+	IsRecurring       bool     `json:"is_recurring,omitempty"`
+	IsOccurrence      bool     `json:"is_occurrence,omitempty"`
+	IsSeriesMaster    bool     `json:"is_series_master,omitempty"`
+	Recurrence        *Recurrence
+	ReminderIsSet     bool `json:"reminder_is_set"`
+	ReminderMinutes   int  `json:"reminder_minutes_before_start,omitempty"`
+	ReminderSpecified bool `json:"-"`
+}
+
+// Recurrence is the pattern of a recurring series. A CalendarView search
+// returns expanded occurrences, so is_recurring and is_occurrence say what a
+// row is, and Recurrence is present for a series master and absent for an
+// occurrence, which has no pattern of its own.
+type Recurrence struct {
+	Frequency           string   `json:"frequency"` // daily, weekly, monthly_absolute, monthly_relative, yearly_absolute, yearly_relative
+	Interval            int      `json:"interval,omitempty"`
+	DaysOfWeek          []string `json:"days_of_week,omitempty"`
+	DayOfMonth          int      `json:"day_of_month,omitempty"`
+	DayOfWeek           string   `json:"day_of_week,omitempty"`
+	WeekNumber          string   `json:"week_number,omitempty"` // first, second, third, fourth, last
+	Month               string   `json:"month,omitempty"`
+	StartDate           string   `json:"start_date,omitempty"`
+	EndDate             string   `json:"end_date,omitempty"`
+	RangeType           string   `json:"range_type,omitempty"` // no_end, dated_end, numbered
+	NumberOfOccurrences int      `json:"number_of_occurrences,omitempty"`
+	RecurrenceTimeZone  string   `json:"recurrence_timezone,omitempty"` // Windows name, e.g. W. Europe Standard Time
+}
+
+// recurrenceXML mirrors the elements Exchange may put inside a CalendarItem
+// Recurrence element. Occurrence responses name the patterns with a Pattern
+// suffix, so both spellings are decoded and an unknown shape leaves Recurrence
+// nil rather than reporting a pattern that was not there.
+type recurrenceXML struct {
+	Daily              *recurrencePatternXML `xml:"Daily"`
+	DailyPattern       *recurrencePatternXML `xml:"DailyPattern"`
+	Weekly             *recurrencePatternXML `xml:"Weekly"`
+	WeeklyPattern      *recurrencePatternXML `xml:"WeeklyPattern"`
+	AbsoluteMonthly    *recurrencePatternXML `xml:"AbsoluteMonthly"`
+	AbsoluteMonthlyPat *recurrencePatternXML `xml:"AbsoluteMonthlyPattern"`
+	RelativeMonthly    *recurrencePatternXML `xml:"RelativeMonthly"`
+	RelativeMonthlyPat *recurrencePatternXML `xml:"RelativeMonthlyPattern"`
+	AbsoluteYearly     *recurrencePatternXML `xml:"AbsoluteYearly"`
+	AbsoluteYearlyPat  *recurrencePatternXML `xml:"AbsoluteYearlyPattern"`
+	RelativeYearly     *recurrencePatternXML `xml:"RelativeYearly"`
+	RelativeYearlyPat  *recurrencePatternXML `xml:"RelativeYearlyPattern"`
+}
+
+type recurrencePatternXML struct {
+	Interval   int    `xml:"Interval"`
+	DaysOfWeek string `xml:"DaysOfWeek"`
+	DayOfMonth int    `xml:"DayOfMonth"`
+	DayOfWeek  string `xml:"DayOfWeek"`
+	WeekNumber string `xml:"WeekNumber"`
+	Month      string `xml:"Month"`
+	Range      struct {
+		RecurrenceTimeZone  string `xml:"RecurrenceTimeZone"`
+		StartDate           string `xml:"StartDate"`
+		EndDate             string `xml:"EndDate"`
+		NumberOfOccurrences int    `xml:"NumberOfOccurrences"`
+		RecurrenceRangeType string `xml:"RecurrenceRangeType"`
+	} `xml:"Range"`
+}
+
+// recurrence picks the one pattern element Exchange sent, if any.
+func (r recurrenceXML) recurrence() *Recurrence {
+	for _, choice := range []struct {
+		frequency string
+		pattern   *recurrencePatternXML
+	}{
+		{"daily", r.Daily}, {"daily", r.DailyPattern},
+		{"weekly", r.Weekly}, {"weekly", r.WeeklyPattern},
+		{"monthly_absolute", r.AbsoluteMonthly}, {"monthly_absolute", r.AbsoluteMonthlyPat},
+		{"monthly_relative", r.RelativeMonthly}, {"monthly_relative", r.RelativeMonthlyPat},
+		{"yearly_absolute", r.AbsoluteYearly}, {"yearly_absolute", r.AbsoluteYearlyPat},
+		{"yearly_relative", r.RelativeYearly}, {"yearly_relative", r.RelativeYearlyPat},
+	} {
+		if choice.pattern == nil {
+			continue
+		}
+		out := &Recurrence{
+			Frequency: choice.frequency, Interval: choice.pattern.Interval,
+			DayOfMonth: choice.pattern.DayOfMonth, DayOfWeek: choice.pattern.DayOfWeek,
+			WeekNumber: choice.pattern.WeekNumber, Month: choice.pattern.Month,
+			StartDate: choice.pattern.Range.StartDate, EndDate: choice.pattern.Range.EndDate,
+			NumberOfOccurrences: choice.pattern.Range.NumberOfOccurrences,
+			RangeType:           choice.pattern.Range.RecurrenceRangeType,
+		}
+		if name, ok := recurrenceRangeNames[out.RangeType]; ok {
+			out.RangeType = name
+		}
+		if out.RangeType == "" {
+			switch {
+			case out.NumberOfOccurrences > 0:
+				out.RangeType = "numbered"
+			case out.EndDate != "":
+				out.RangeType = "dated_end"
+			default:
+				out.RangeType = "no_end"
+			}
+		}
+		if days := strings.Fields(choice.pattern.DaysOfWeek); len(days) > 0 {
+			out.DaysOfWeek = days
+		}
+		if out.Interval == 0 {
+			out.Interval = 1
+		}
+		if out.RecurrenceTimeZone == "" {
+			out.RecurrenceTimeZone = choice.pattern.Range.RecurrenceTimeZone
+		}
+		return out
+	}
+	return nil
 }
 
 type CalendarFolder struct {
@@ -336,14 +445,15 @@ const (
 
 // updateFieldURIs maps an update field name to the EWS field URIs it writes.
 var updateFieldURIs = map[string][]string{
-	"subject":   {"item:Subject"},
-	"start":     {"calendar:Start"},
-	"end":       {"calendar:End"},
-	"location":  {"calendar:Location"},
-	"allday":    {"calendar:IsAllDayEvent"},
-	"body":      {"item:Body"},
-	"attendees": {"item:RequiredAttendees", "item:OptionalAttendees"},
-	"reminder":  {"item:ReminderIsSet"},
+	"subject":    {"item:Subject"},
+	"start":      {"calendar:Start"},
+	"end":        {"calendar:End"},
+	"location":   {"calendar:Location"},
+	"allday":     {"calendar:IsAllDayEvent"},
+	"recurrence": {"calendar:Recurrence"},
+	"body":       {"item:Body"},
+	"attendees":  {"item:RequiredAttendees", "item:OptionalAttendees"},
+	"reminder":   {"item:ReminderIsSet"},
 }
 
 // UpdateEventNames lists the patchable field names, for tool descriptions and errors.
@@ -356,17 +466,29 @@ func UpdateEventNames() []string {
 	return names
 }
 
+// UpdateOptions selects what an update writes and how far it reaches.
+type UpdateOptions struct {
+	// Fields names the properties to write; every other property is untouched.
+	Fields []string
+	// MeetingUpdates is one of the MeetingUpdates constants; empty means Changed.
+	MeetingUpdates string
+	// AllOccurrences applies the change to the whole series. EWS only accepts it
+	// on a series master, so an occurrence ID with this set is an Exchange error.
+	AllOccurrences bool
+}
+
 // UpdateEvent writes only the named fields, leaving every other property
 // untouched on the server, so changing a location cannot blank the subject,
-// times, body, or attendees. meetingUpdates selects the EWS meeting-update mode;
-// an empty value means MeetingUpdatesChanged.
-func (c *Client) UpdateEvent(ctx context.Context, e CalendarEvent, fields []string, meetingUpdates string) (string, error) {
+// times, body, or attendees.
+func (c *Client) UpdateEvent(ctx context.Context, e CalendarEvent, opts UpdateOptions) (string, error) {
 	if e.ID == "" {
 		return "", errors.New("event ID is required")
 	}
+	fields := opts.Fields
 	if len(fields) == 0 {
 		return "", fmt.Errorf("update requires at least one field to change; choose from %s", strings.Join(UpdateEventNames(), ", "))
 	}
+	meetingUpdates := opts.MeetingUpdates
 	if meetingUpdates == "" {
 		meetingUpdates = MeetingUpdatesChanged
 	}
@@ -406,6 +528,12 @@ func (c *Client) UpdateEvent(ctx context.Context, e CalendarEvent, fields []stri
 			updates.WriteString(setItemField("calendar:Location", "<t:Location>"+escape(e.Location)+"</t:Location>"))
 		case "allday":
 			updates.WriteString(setItemField("calendar:IsAllDayEvent", fmt.Sprintf("<t:IsAllDayEvent>%t</t:IsAllDayEvent>", e.IsAllDay)))
+		case "recurrence":
+			text := recurrenceXMLText(e.Recurrence, e.Start)
+			if text == "" {
+				return "", errors.New("recurrence requires a frequency of daily, weekly, monthly_absolute, monthly_relative, yearly_absolute, or yearly_relative")
+			}
+			updates.WriteString(setItemField("calendar:Recurrence", text))
 		case "body":
 			updates.WriteString(setItemField("item:Body", `<t:Body BodyType="Text">`+escape(e.Body)+`</t:Body>`))
 		case "attendees":
@@ -425,7 +553,11 @@ func (c *Client) UpdateEvent(ctx context.Context, e CalendarEvent, fields []stri
 	if e.ChangeKey != "" {
 		changeKey = ` ChangeKey="` + escape(e.ChangeKey) + `"`
 	}
-	body := `<m:UpdateItem ConflictResolution="AutoResolve" SendMeetingInvitationsOrCancellations="` + meetingUpdates + `"><m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(e.ID) + `"` + changeKey + `/><t:Updates>` + updates.String() + `</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`
+	affected := ""
+	if opts.AllOccurrences {
+		affected = ` AffectedEventInstances="AllOccurrences"`
+	}
+	body := `<m:UpdateItem ConflictResolution="AutoResolve"` + affected + ` SendMeetingInvitationsOrCancellations="` + meetingUpdates + `"><m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(e.ID) + `"` + changeKey + `/><t:Updates>` + updates.String() + `</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`
 	var result updateCalendarItemEnvelope
 	if err := c.do(ctx, "UpdateItem", body, &result); err != nil {
 		return "", err
@@ -541,7 +673,84 @@ func eventFieldsXML(e CalendarEvent) string {
 	if e.ReminderSpecified && e.ReminderMinutes > 0 {
 		reminder = `<t:ReminderIsSet>true</t:ReminderIsSet><t:ReminderMinutesBeforeStart>` + strconv.Itoa(e.ReminderMinutes) + `</t:ReminderMinutesBeforeStart>`
 	}
-	return `<t:Subject>` + escape(e.Subject) + `</t:Subject><t:Body BodyType="Text">` + escape(e.Body) + `</t:Body>` + reminder + `<t:Start>` + escape(e.Start) + `</t:Start><t:End>` + escape(e.End) + `</t:End><t:IsAllDayEvent>` + fmt.Sprintf("%t", e.IsAllDay) + `</t:IsAllDayEvent><t:Location>` + escape(e.Location) + `</t:Location>` + attendeesXML("RequiredAttendees", e.RequiredAttendees) + attendeesXML("OptionalAttendees", e.OptionalAttendees)
+	return `<t:Subject>` + escape(e.Subject) + `</t:Subject><t:Body BodyType="Text">` + escape(e.Body) + `</t:Body>` + reminder + `<t:Start>` + escape(e.Start) + `</t:Start><t:End>` + escape(e.End) + `</t:End><t:IsAllDayEvent>` + fmt.Sprintf("%t", e.IsAllDay) + `</t:IsAllDayEvent>` + recurrenceXMLText(e.Recurrence, e.Start) + `<t:Location>` + escape(e.Location) + `</t:Location>` + attendeesXML("RequiredAttendees", e.RequiredAttendees) + attendeesXML("OptionalAttendees", e.OptionalAttendees)
+}
+
+// recurrenceRangeNames maps EWS RecurrenceRangeType values to the lowercase
+// names this package accepts on the way in, so a pattern read from Exchange can
+// be sent back unchanged.
+var recurrenceRangeNames = map[string]string{"NoEnd": "no_end", "Endated": "dated_end", "Numbered": "numbered"}
+
+// recurrencePatternElements names the EWS pattern element for each frequency.
+var recurrencePatternElements = map[string]string{
+	"daily": "Daily", "weekly": "Weekly",
+	"monthly_absolute": "AbsoluteMonthly", "monthly_relative": "RelativeMonthly",
+	"yearly_absolute": "AbsoluteYearly", "yearly_relative": "RelativeYearly",
+}
+
+// recurrenceXMLText writes a recurrence pattern for CreateItem. Range.StartDate
+// is required by EWS, so a pattern without one inherits the appointment start
+// date. interval is only written for the patterns that define it; sending it on
+// a monthly or yearly pattern fails schema validation.
+func recurrenceXMLText(recurrence *Recurrence, eventStart string) string {
+	if recurrence == nil {
+		return ""
+	}
+	pattern, ok := recurrencePatternElements[recurrence.Frequency]
+	if !ok {
+		return ""
+	}
+	interval := recurrence.Interval
+	if interval <= 0 {
+		interval = 1
+	}
+	var b strings.Builder
+	b.WriteString("<t:Recurrence><t:" + pattern + ">")
+	if pattern == "Daily" || pattern == "Weekly" {
+		b.WriteString("<t:Interval>" + strconv.Itoa(interval) + "</t:Interval>")
+	}
+	if len(recurrence.DaysOfWeek) > 0 {
+		b.WriteString("<t:DaysOfWeek>" + escape(strings.Join(recurrence.DaysOfWeek, " ")) + "</t:DaysOfWeek>")
+	}
+	if recurrence.DayOfMonth > 0 {
+		b.WriteString("<t:DayOfMonth>" + strconv.Itoa(recurrence.DayOfMonth) + "</t:DayOfMonth>")
+	}
+	if recurrence.DayOfWeek != "" {
+		b.WriteString("<t:DayOfWeek>" + escape(recurrence.DayOfWeek) + "</t:DayOfWeek>")
+	}
+	if recurrence.WeekNumber != "" {
+		b.WriteString("<t:WeekNumber>" + escape(recurrence.WeekNumber) + "</t:WeekNumber>")
+	}
+	if recurrence.Month != "" {
+		b.WriteString("<t:Month>" + escape(recurrence.Month) + "</t:Month>")
+	}
+	startDate := recurrence.StartDate
+	if startDate == "" {
+		startDate = eventStart
+		if date, _, found := strings.Cut(startDate, "T"); found {
+			startDate = date
+		}
+	}
+	b.WriteString("<t:Range><t:StartDate>" + escape(startDate) + "</t:StartDate>")
+	switch {
+	case recurrence.NumberOfOccurrences > 0:
+		b.WriteString("<t:NumberOfOccurrences>" + strconv.Itoa(recurrence.NumberOfOccurrences) + "</t:NumberOfOccurrences>")
+	case recurrence.EndDate != "":
+		b.WriteString("<t:EndDate>" + escape(recurrence.EndDate) + "</t:EndDate>")
+	}
+	if recurrence.RecurrenceTimeZone != "" {
+		b.WriteString("<t:RecurrenceTimeZone>" + escape(recurrence.RecurrenceTimeZone) + "</t:RecurrenceTimeZone>")
+	}
+	switch {
+	case recurrence.NumberOfOccurrences > 0:
+		b.WriteString("<t:RecurrenceRangeType>Numbered</t:RecurrenceRangeType>")
+	case recurrence.EndDate != "":
+		b.WriteString("<t:RecurrenceRangeType>Endated</t:RecurrenceRangeType>")
+	default:
+		b.WriteString("<t:RecurrenceRangeType>NoEnd</t:RecurrenceRangeType>")
+	}
+	b.WriteString("</t:Range></t:" + pattern + "></t:Recurrence>")
+	return b.String()
 }
 func attendeesXML(kind string, values []string) string {
 	var addresses []string
@@ -585,6 +794,10 @@ type calendarEventXML struct {
 	Required        []attendeeXML `xml:"RequiredAttendees>Attendees>Attendee"`
 	Optional        []attendeeXML `xml:"OptionalAttendees>Attendees>Attendee"`
 	IsAllDay        bool          `xml:"IsAllDayEvent"`
+	IsRecurring     bool          `xml:"IsRecurring"`
+	IsOccurrence    bool          `xml:"IsOccurrence"`
+	IsSeriesMaster  bool          `xml:"IsSeriesMaster"`
+	Recurrence      recurrenceXML `xml:"Recurrence"`
 	ReminderIsSet   bool          `xml:"ReminderIsSet"`
 	ReminderMinutes int           `xml:"ReminderMinutesBeforeStart"`
 }
@@ -598,7 +811,10 @@ type attendeeXML struct {
 func convertEvents(items []calendarEventXML) []CalendarEvent {
 	out := make([]CalendarEvent, 0, len(items))
 	for _, x := range items {
-		e := CalendarEvent{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, Subject: x.Subject, Start: x.Start, End: x.End, Location: x.Location, Body: x.Body.Value, IsAllDay: x.IsAllDay, ReminderIsSet: x.ReminderIsSet, ReminderMinutes: x.ReminderMinutes}
+		e := CalendarEvent{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, Subject: x.Subject, Start: x.Start, End: x.End, Location: x.Location, Body: x.Body.Value, IsAllDay: x.IsAllDay, IsRecurring: x.IsRecurring, IsOccurrence: x.IsOccurrence, IsSeriesMaster: x.IsSeriesMaster, ReminderIsSet: x.ReminderIsSet, ReminderMinutes: x.ReminderMinutes}
+		if recurrence := x.Recurrence.recurrence(); recurrence != nil {
+			e.Recurrence = recurrence
+		}
 		e.Organizer = x.Organizer.Mailbox.Email
 		if x.Organizer.Mailbox.Name != "" {
 			e.Organizer = x.Organizer.Mailbox.Name + " <" + e.Organizer + ">"

@@ -12,29 +12,31 @@ import (
 )
 
 type ExchangeEventsInput struct {
-	Action             string   `json:"action" jsonschema:"Operation to perform"`
-	Account            string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
-	Calendar           string   `json:"calendar,omitempty" jsonschema:"Calendar folder ID; defaults to the primary calendar"`
-	IncludeDeleted     bool     `json:"include_deleted,omitempty" jsonschema:"Include recoverable calendars from Deleted Items; used by the calendars action"`
-	Timezone           string   `json:"timezone,omitempty" jsonschema:"IANA timezone name such as Europe/Copenhagen; search, get, create, and update also report start_local and end_local rendered in it"`
-	Query              string   `json:"query,omitempty" jsonschema:"Text search over occurrences in the range, used by search. Terms are ANDed and case-insensitive; a quoted value may contain spaces, and a subject:, location:, body:, organizer:, attendee:, or all: prefix restricts a term. Example: subject:pizza hygge"`
-	ID                 string   `json:"id,omitempty" jsonschema:"Opaque EWS calendar item or calendar folder ID"`
-	ChangeKey          string   `json:"change_key,omitempty" jsonschema:"Optional EWS change key returned by get"`
-	Subject            *string  `json:"subject,omitempty" jsonschema:"Event subject; required by create, and on update only changed when supplied"`
-	Start              *string  `json:"start,omitempty" jsonschema:"RFC3339 range start for search, event start for create and update; required by search and create"`
-	End                *string  `json:"end,omitempty" jsonschema:"RFC3339 range end for search, event end for create and update; required by search and create"`
-	Limit              int      `json:"limit,omitempty" jsonschema:"Maximum events from 1 to 200; defaults to 50"`
-	PageToken          string   `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a preceding search; when set, other search fields are ignored"`
-	Location           *string  `json:"location,omitempty" jsonschema:"Event location; on update only changed when supplied, and an empty string clears it"`
-	Body               *string  `json:"body,omitempty" jsonschema:"Plain-text event body; on update only changed when supplied"`
-	RequiredAttendees  []string `json:"required_attendees,omitempty" jsonschema:"Required attendee addresses; create sets them, update replaces both attendee lists only when supplied"`
-	OptionalAttendees  []string `json:"optional_attendees,omitempty" jsonschema:"Optional attendee addresses"`
-	IsAllDay           *bool    `json:"is_all_day,omitempty" jsonschema:"All-day event; on update only changed when supplied"`
-	ReminderMinutes    *int     `json:"reminder_minutes_before_start,omitempty" jsonschema:"Reminder lead time in minutes; zero disables reminders; omission preserves it during updates"`
-	SendMeetingUpdates *bool    `json:"send_meeting_updates,omitempty" jsonschema:"Send meeting invitations on update; omitted sends them only when the event has attendees, and false never sends them"`
-	Response           string   `json:"response,omitempty" jsonschema:"Invitation response: accept, tentative, or decline"`
-	Destination        string   `json:"destination,omitempty" jsonschema:"Destination calendar folder ID; required by move"`
-	Name               string   `json:"name,omitempty" jsonschema:"Display name; required by create_calendar"`
+	Action             string           `json:"action" jsonschema:"Operation to perform"`
+	Account            string           `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	Calendar           string           `json:"calendar,omitempty" jsonschema:"Calendar folder ID; defaults to the primary calendar"`
+	IncludeDeleted     bool             `json:"include_deleted,omitempty" jsonschema:"Include recoverable calendars from Deleted Items; used by the calendars action"`
+	Timezone           string           `json:"timezone,omitempty" jsonschema:"IANA timezone name such as Europe/Copenhagen; search, get, create, and update also report start_local and end_local rendered in it"`
+	Query              string           `json:"query,omitempty" jsonschema:"Text search over occurrences in the range, used by search. Terms are ANDed and case-insensitive; a quoted value may contain spaces, and a subject:, location:, body:, organizer:, attendee:, or all: prefix restricts a term. Example: subject:pizza hygge"`
+	ID                 string           `json:"id,omitempty" jsonschema:"Opaque EWS calendar item or calendar folder ID"`
+	ChangeKey          string           `json:"change_key,omitempty" jsonschema:"Optional EWS change key returned by get"`
+	Subject            *string          `json:"subject,omitempty" jsonschema:"Event subject; required by create, and on update only changed when supplied"`
+	Start              *string          `json:"start,omitempty" jsonschema:"RFC3339 range start for search, event start for create and update; required by search and create"`
+	End                *string          `json:"end,omitempty" jsonschema:"RFC3339 range end for search, event end for create and update; required by search and create"`
+	Limit              int              `json:"limit,omitempty" jsonschema:"Maximum events from 1 to 200; defaults to 50"`
+	PageToken          string           `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a preceding search; when set, other search fields are ignored"`
+	Location           *string          `json:"location,omitempty" jsonschema:"Event location; on update only changed when supplied, and an empty string clears it"`
+	Body               *string          `json:"body,omitempty" jsonschema:"Plain-text event body; on update only changed when supplied"`
+	RequiredAttendees  []string         `json:"required_attendees,omitempty" jsonschema:"Required attendee addresses; create sets them, update replaces both attendee lists only when supplied"`
+	OptionalAttendees  []string         `json:"optional_attendees,omitempty" jsonschema:"Optional attendee addresses"`
+	IsAllDay           *bool            `json:"is_all_day,omitempty" jsonschema:"All-day event; on update only changed when supplied"`
+	ReminderMinutes    *int             `json:"reminder_minutes_before_start,omitempty" jsonschema:"Reminder lead time in minutes; zero disables reminders; omission preserves it during updates"`
+	SendMeetingUpdates *bool            `json:"send_meeting_updates,omitempty" jsonschema:"Send meeting invitations on update; omitted sends them only when the event has attendees, and false never sends them"`
+	AllOccurrences     *bool            `json:"all_occurrences,omitempty" jsonschema:"Apply an update to the whole series; requires the id of a series master, which search results are not, as they list expanded occurrences"`
+	Recurrence         *RecurrenceInput `json:"recurrence,omitempty" jsonschema:"Recurring series pattern; create sets it and update replaces it when supplied"`
+	Response           string           `json:"response,omitempty" jsonschema:"Invitation response: accept, tentative, or decline"`
+	Destination        string           `json:"destination,omitempty" jsonschema:"Destination calendar folder ID; required by move"`
+	Name               string           `json:"name,omitempty" jsonschema:"Display name; required by create_calendar"`
 }
 
 type CalendarsOutput struct {
@@ -62,8 +64,36 @@ type EventMutationOutput struct {
 	Reference      string        `json:"event_ref,omitempty"`
 	Changed        []string      `json:"changed,omitempty"`
 	Attendees      int           `json:"attendees"`
+	AllOccurrences bool          `json:"all_occurrences,omitempty"`
 	MeetingUpdates string        `json:"meeting_updates,omitempty"`
 	Event          *EventSummary `json:"event,omitempty"`
+}
+
+// validateAllOccurrences fails before the write: EWS only accepts
+// AffectedEventInstances on a series master, and a CalendarView search returns
+// expanded occurrences, so an occurrence ID with all_occurrences set would
+// otherwise reach Exchange as an opaque error.
+func validateAllOccurrences(event ews.CalendarEvent, allOccurrences bool) error {
+	if !allOccurrences || event.IsSeriesMaster {
+		return nil
+	}
+	return fmt.Errorf("all_occurrences needs the series master of the series, and the event %q is %s", event.ID, eventKind(event))
+}
+
+// eventKind names an event the way a caller has to reason about it, which
+// matters because a recurring series can be edited as a whole only through its
+// series master.
+func eventKind(event ews.CalendarEvent) string {
+	switch {
+	case event.IsSeriesMaster:
+		return "a series master"
+	case event.IsOccurrence:
+		return "a single occurrence"
+	case event.IsRecurring:
+		return "a recurring series"
+	default:
+		return "a single event"
+	}
 }
 
 // EventSummary is the tool-facing view of an event. EWS IDs are long opaque
@@ -168,7 +198,7 @@ func registerCalendarTools(server *mcp.Server, clients map[string]*ews.Client, d
 	}
 	mcp.AddTool(server, actionTool[ExchangeEventsInput](
 		"exchange_events",
-		"Work with Exchange calendars and events. Read actions: calendars, search, get. search filters occurrences with query and reports scanned, the occurrences read from Exchange, so a narrow result set is evidence, not a truncated list; when more_items is true, continue with page_token. get returns attendees, so a mutation can report who a change notifies before it is sent. Results carry a compact event_ref and calendar_ref alongside the raw EWS IDs, and both are accepted wherever an event or calendar ID is taken; references expire with the server process. Pass timezone (an IANA name such as Europe/Copenhagen) to read the same times as start_local and end_local. Mutation actions, when available: create, update, delete, respond, move, create_calendar, delete_calendar. update is a patch: it writes only the fields supplied, so a location change cannot blank the subject, times, body, or attendees, and it returns the stored event for verification. Mutation actions change external calendar state, may notify attendees, and must only be used when the user explicitly requests that change.",
+		"Work with Exchange calendars and events. Read actions: calendars, search, get. search filters occurrences with query and reports scanned, the occurrences read from Exchange, so a narrow result set is evidence, not a truncated list; when more_items is true, continue with page_token. Rows report is_recurring, is_occurrence, and is_series_master, and a series master also reports its recurrence pattern; search lists expanded occurrences, not masters. get returns attendees, so a mutation can report who a change notifies before it is sent. Results carry a compact event_ref and calendar_ref alongside the raw EWS IDs, and both are accepted wherever an event or calendar ID is taken; references expire with the server process. Pass timezone (an IANA name such as Europe/Copenhagen) to read the same times as start_local and end_local. Mutation actions, when available: create, update, delete, respond, move, create_calendar, delete_calendar. create can start a recurring series with recurrence, update can replace the pattern, and all_occurrences edits the whole series through a series master. update is a patch: it writes only the fields supplied, so a location change cannot blank the subject, times, body, or attendees, and it returns the stored event for verification. Mutation actions change external calendar state, may notify attendees, and must only be used when the user explicitly requests that change.",
 		actions,
 		mutable,
 	), func(ctx context.Context, _ *mcp.CallToolRequest, in ExchangeEventsInput) (*mcp.CallToolResult, any, error) {
@@ -311,7 +341,11 @@ func registerCalendarTools(server *mcp.Server, clients map[string]*ews.Client, d
 				default:
 					out.MeetingUpdates = ews.MeetingUpdatesNone
 				}
-				id, err = client.UpdateEvent(ctx, event, changed, out.MeetingUpdates)
+				if err := validateAllOccurrences(existing, in.AllOccurrences != nil && *in.AllOccurrences); err != nil {
+					return nil, nil, err
+				}
+				out.AllOccurrences = in.AllOccurrences != nil && *in.AllOccurrences
+				id, err = client.UpdateEvent(ctx, event, ews.UpdateOptions{Fields: changed, MeetingUpdates: out.MeetingUpdates, AllOccurrences: out.AllOccurrences})
 			}
 			out.ID, out.Success = id, err == nil
 			if err == nil {
@@ -421,6 +455,34 @@ func registerCalendarTools(server *mcp.Server, clients map[string]*ews.Client, d
 
 // eventFromResourceInput maps the resource-style input to an event plus the list
 // of fields the caller actually supplied, which is what makes update a patch.
+// RecurrenceInput is the caller-facing recurrence shape; it mirrors
+// ews.Recurrence with jsonschema descriptions.
+type RecurrenceInput struct {
+	Frequency           string   `json:"frequency" jsonschema:"Pattern type: daily, weekly, monthly_absolute, monthly_relative, yearly_absolute, or yearly_relative"`
+	Interval            int      `json:"interval,omitempty" jsonschema:"Repeat every N days or weeks; only valid for daily and weekly"`
+	DaysOfWeek          []string `json:"days_of_week,omitempty" jsonschema:"Day names for a weekly pattern, for example [Thursday]"`
+	DayOfMonth          int      `json:"day_of_month,omitempty" jsonschema:"1 to 31 for absolute monthly and yearly patterns"`
+	DayOfWeek           string   `json:"day_of_week,omitempty" jsonschema:"Day name for relative patterns, for example Thursday"`
+	WeekNumber          string   `json:"week_number,omitempty" jsonschema:"first, second, third, fourth, or last for relative patterns"`
+	Month               string   `json:"month,omitempty" jsonschema:"Month name for yearly patterns, for example November"`
+	StartDate           string   `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD the pattern starts; defaults to the event start date"`
+	EndDate             string   `json:"end_date,omitempty" jsonschema:"YYYY-MM-DD the pattern ends; omit for a series with no end"`
+	NumberOfOccurrences int      `json:"number_of_occurrences,omitempty" jsonschema:"Stop after this many occurrences; takes precedence over end_date"`
+	RecurrenceTimeZone  string   `json:"recurrence_timezone,omitempty" jsonschema:"Windows timezone name such as W. Europe Standard Time; omitted uses the mailbox default"`
+}
+
+func (r *RecurrenceInput) recurrence() *ews.Recurrence {
+	if r == nil {
+		return nil
+	}
+	return &ews.Recurrence{
+		Frequency: r.Frequency, Interval: r.Interval, DaysOfWeek: r.DaysOfWeek,
+		DayOfMonth: r.DayOfMonth, DayOfWeek: r.DayOfWeek, WeekNumber: r.WeekNumber, Month: r.Month,
+		StartDate: r.StartDate, EndDate: r.EndDate, NumberOfOccurrences: r.NumberOfOccurrences,
+		RecurrenceTimeZone: r.RecurrenceTimeZone,
+	}
+}
+
 func eventFromResourceInput(in ExchangeEventsInput) (ews.CalendarEvent, []string) {
 	event := ews.CalendarEvent{ID: in.ID, ChangeKey: in.ChangeKey, RequiredAttendees: in.RequiredAttendees, OptionalAttendees: in.OptionalAttendees}
 	var changed []string
@@ -444,6 +506,10 @@ func eventFromResourceInput(in ExchangeEventsInput) (ews.CalendarEvent, []string
 	if in.Body != nil {
 		event.Body = *in.Body
 		add("body")
+	}
+	if in.Recurrence != nil {
+		event.Recurrence = in.Recurrence.recurrence()
+		add("recurrence")
 	}
 	if in.IsAllDay != nil {
 		event.IsAllDay = *in.IsAllDay
