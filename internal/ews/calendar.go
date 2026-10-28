@@ -11,24 +11,24 @@ import (
 )
 
 type CalendarEvent struct {
-	ID                string   `json:"id"`
-	ChangeKey         string   `json:"change_key,omitempty"`
-	Subject           string   `json:"subject"`
-	Start             string   `json:"start"`
-	End               string   `json:"end"`
-	Location          string   `json:"location,omitempty"`
-	Body              string   `json:"body,omitempty"`
-	Organizer         string   `json:"organizer,omitempty"`
-	RequiredAttendees []string `json:"required_attendees,omitempty"`
-	OptionalAttendees []string `json:"optional_attendees,omitempty"`
-	IsAllDay          bool     `json:"is_all_day"`
-	IsRecurring       bool     `json:"is_recurring,omitempty"`
-	IsOccurrence      bool     `json:"is_occurrence,omitempty"`
-	IsSeriesMaster    bool     `json:"is_series_master,omitempty"`
-	Recurrence        *Recurrence
-	ReminderIsSet     bool `json:"reminder_is_set"`
-	ReminderMinutes   int  `json:"reminder_minutes_before_start,omitempty"`
-	ReminderSpecified bool `json:"-"`
+	ID                string      `json:"id"`
+	ChangeKey         string      `json:"change_key,omitempty"`
+	Subject           string      `json:"subject"`
+	Start             string      `json:"start"`
+	End               string      `json:"end"`
+	Location          string      `json:"location,omitempty"`
+	Body              string      `json:"body,omitempty"`
+	Organizer         string      `json:"organizer,omitempty"`
+	RequiredAttendees []string    `json:"required_attendees,omitempty"`
+	OptionalAttendees []string    `json:"optional_attendees,omitempty"`
+	IsAllDay          bool        `json:"is_all_day"`
+	IsRecurring       bool        `json:"is_recurring,omitempty"`
+	IsOccurrence      bool        `json:"is_occurrence,omitempty"`
+	IsSeriesMaster    bool        `json:"is_series_master,omitempty"`
+	Recurrence        *Recurrence `json:"recurrence,omitempty"`
+	ReminderIsSet     bool        `json:"reminder_is_set"`
+	ReminderMinutes   int         `json:"reminder_minutes_before_start,omitempty"`
+	ReminderSpecified bool        `json:"-"`
 }
 
 // Recurrence is the pattern of a recurring series. A CalendarView search
