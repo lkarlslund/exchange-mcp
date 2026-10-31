@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func smtp(email string) RuleRecipient { return RuleRecipient{Email: email, RoutingType: "SMTP"} }
@@ -268,6 +269,57 @@ func TestInterruptedMoveBatchDoesNotReportUnconfirmedItemsAsSuccessful(t *testin
 	for i, itemErr := range errs {
 		if (i < ruleItemBatch) != (itemErr == nil) {
 			t.Fatalf("item %d outcome: %v", i, itemErr)
+		}
+	}
+}
+
+func TestRuleEvaluatorDateRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, end, received string
+		match, skip                bool
+	}{
+		{"inside", "2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z", "2025-06-01T00:00:00Z", true, false},
+		{"at start", "2025-01-01T00:00:00Z", "", "2025-01-01T00:00:00Z", false, false},
+		{"at end", "", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", false, false},
+		{"offset at start", "2025-01-01T01:00:00+01:00", "", "2025-01-01T00:00:00Z", false, false},
+		{"start only", "2025-01-01T00:00:00Z", "", "2027-01-01T00:00:00Z", true, false},
+		{"end only", "", "2026-01-01T00:00:00Z", "2024-01-01T00:00:00Z", true, false},
+		{"missing timestamp", "2025-01-01T00:00:00Z", "", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			date := &RulePredicates{WithinDateRange: &RuleDateRange{Start: tc.start, End: tc.end}}
+			for _, exception := range []bool{false, true} {
+				rule := InboxRule{ID: "r", DisplayName: "R", Priority: 1, IsEnabled: true, Actions: &RuleActions{StopProcessingRules: true}}
+				if exception {
+					rule.Exceptions = date
+				} else {
+					rule.Conditions = date
+				}
+				evaluator, err := NewRuleEvaluator([]InboxRule{rule}, "r")
+				if err != nil {
+					t.Fatal(err)
+				}
+				item := message("x", "me@example.com")
+				if tc.received != "" {
+					item.Received, err = time.Parse(time.RFC3339, tc.received)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				got := evaluator.Evaluate(item)
+				want := tc.match
+				if exception && !tc.skip {
+					want = !want
+				}
+				if got.Match != want || (tc.skip && got.Skip == "") {
+					t.Fatalf("exception=%v got=%+v want match=%v", exception, got, want)
+				}
+			}
+		})
+	}
+	for _, r := range []*RuleDateRange{{}, {Start: "2025-01-01"}, {Start: "2026-01-01T00:00:00Z", End: "2025-01-01T00:00:00Z"}} {
+		if _, err := compilePredicates("condition", RulePredicates{WithinDateRange: r}); err == nil {
+			t.Fatalf("accepted invalid range %+v", r)
 		}
 	}
 }

@@ -85,9 +85,10 @@ type predicateMatcher struct {
 	from       map[string]bool
 	sentTo     map[string]bool
 	importance string
+	start, end *time.Time
 }
 
-const supportedPredicates = "contains_subject_strings, contains_header_strings, from_addresses, sent_to_addresses, and importance"
+const supportedPredicates = "contains_subject_strings, contains_header_strings, from_addresses, sent_to_addresses, importance, and within_date_range"
 
 func compilePredicates(section string, p RulePredicates) (*predicateMatcher, error) {
 	m := &predicateMatcher{subjects: lowered(p.ContainsSubjectStrings), headers: lowered(p.ContainsHeaderStrings)}
@@ -105,7 +106,29 @@ func compilePredicates(section string, p RulePredicates) (*predicateMatcher, err
 		}
 		m.importance = canonical
 	}
+	if r := p.WithinDateRange; r != nil {
+		if r.Start == "" && r.End == "" {
+			return nil, errors.New("within_date_range requires start or end")
+		}
+		for _, bound := range []struct {
+			value  string
+			target **time.Time
+		}{{r.Start, &m.start}, {r.End, &m.end}} {
+			if bound.value == "" {
+				continue
+			}
+			parsed, err := time.Parse(time.RFC3339, bound.value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid within_date_range %s: %w", section, err)
+			}
+			*bound.target = &parsed
+		}
+		if m.start != nil && m.end != nil && !m.start.Before(*m.end) {
+			return nil, errors.New("within_date_range start must be before end")
+		}
+	}
 	rest := p
+	rest.WithinDateRange = nil
 	rest.ContainsSubjectStrings, rest.ContainsHeaderStrings, rest.FromAddresses, rest.SentToAddresses, rest.Importance = nil, nil, nil, nil, ""
 	if !reflect.DeepEqual(rest, RulePredicates{}) {
 		return nil, fmt.Errorf("it uses %ss this tool does not evaluate exactly (%s); supported %ss are %s", section, strings.Join(setPredicateNames(rest), ", "), section, supportedPredicates)
@@ -166,6 +189,7 @@ func (m *predicateMatcher) evaluate(item RuleItem, ignoreDetails bool) (truth, s
 		func() (truth, string) { return containsAny(item.Subject, m.subjects), "" },
 		func() (truth, string) { return m.importanceMatches(item), "" },
 		func() (truth, string) { return m.senderMatches(item) },
+		func() (truth, string) { return m.dateMatches(item) },
 	}
 	if !ignoreDetails {
 		verdicts = append(verdicts,
@@ -749,4 +773,22 @@ type getFolderIDEnvelope struct {
 			} `xml:"ResponseMessages"`
 		} `xml:"GetFolderResponse"`
 	} `xml:"Body"`
+}
+
+// MS-OXWSRULES defines the condition as received after StartDateTime and
+// before EndDateTime. Missing bounds are open, and comparisons use instants.
+func (m *predicateMatcher) dateMatches(item RuleItem) (truth, string) {
+	if m.start == nil && m.end == nil {
+		return yes, ""
+	}
+	if item.Received.IsZero() {
+		return unknown, "received timestamp is missing; cannot evaluate within_date_range"
+	}
+	if m.start != nil && !item.Received.After(*m.start) {
+		return no, ""
+	}
+	if m.end != nil && !item.Received.Before(*m.end) {
+		return no, ""
+	}
+	return yes, ""
 }
