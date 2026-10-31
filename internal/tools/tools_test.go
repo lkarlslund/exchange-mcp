@@ -47,15 +47,17 @@ func TestRegisterExposesResourceActionTools(t *testing.T) {
 				"exchange_mail":     {"accounts", "search", "get", "folders", "download"},
 				"exchange_events":   {"calendars", "search", "get"},
 				"exchange_contacts": {"search", "get", "get_photo"},
+				"exchange_rules":    {"list", "get", "preview"},
 			},
 		},
 		{
 			name:    "mutable",
-			mutable: MutableScopes{Mailbox: true, Calendar: true, Contacts: true},
+			mutable: MutableScopes{Mailbox: true, Calendar: true, Contacts: true, Rules: true},
 			want: map[string][]string{
 				"exchange_mail":     {"accounts", "search", "get", "folders", "download", "send", "set_read", "move", "delete"},
 				"exchange_events":   {"calendars", "search", "get", "create", "update", "delete", "respond", "move", "create_calendar", "delete_calendar"},
 				"exchange_contacts": {"search", "get", "get_photo", "create", "update", "delete", "set_photo", "delete_photo"},
+				"exchange_rules":    {"list", "get", "preview", "create", "update", "delete", "apply"},
 			},
 		},
 	}
@@ -134,7 +136,7 @@ func stringValues(values []any) []string {
 }
 
 func anyMutable(scopes MutableScopes) bool {
-	return scopes.Mailbox || scopes.Calendar || scopes.Contacts
+	return scopes.Mailbox || scopes.Calendar || scopes.Contacts || scopes.Rules
 }
 
 func TestClampLimit(t *testing.T) {

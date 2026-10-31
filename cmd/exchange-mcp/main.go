@@ -25,6 +25,7 @@ func main() {
 	server := mcp.NewServer(&mcp.Implementation{Name: "exchange-mcp", Version: "0.1.0"}, nil)
 	mcptools.Register(server, clients, cfg.DefaultAccount, mcptools.MutableScopes{
 		Mailbox: cfg.IsMutable("mailbox"), Calendar: cfg.IsMutable("calendar"), Contacts: cfg.IsMutable("contacts"),
+		Rules: cfg.IsMutable("rules"),
 	})
 	// The MCP client stops the server with SIGTERM; treat that, like a
 	// closed stdin, as a normal shutdown rather than dying by the signal.

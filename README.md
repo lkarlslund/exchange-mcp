@@ -2,11 +2,12 @@
 
 A small Model Context Protocol server for mail, calendars, and contacts on an on-premises Microsoft Exchange server through Exchange Web Services (EWS).
 
-The server exposes three resource-oriented tools with an `action` argument:
+The server exposes four resource-oriented tools with an `action` argument:
 
 - `exchange_mail`: `accounts`, `search`, `get`, `folders`, and `download`. Search is newest-first and returns compact metadata and previews. `get` includes attachment names, sizes, media types, and opaque `attachment_ref` values. `download` saves all attachments from a `message_ref`, or selected `attachment_refs`, into an absolute local directory. Date filters use inclusive `YYYY-MM-DD` values. Search and folder results use opaque `page_token` and `next_page_token` values.
 - `exchange_events`: `calendars`, `search`, and `get`. `search` needs `start` and `end` and accepts `query` to filter occurrences by text: terms are ANDed and case-insensitive, a quoted value may contain spaces, and a `subject:`, `location:`, `body:`, `organizer:`, `attendee:`, or `all:` prefix restricts a term, as in `subject:pizza location:aarhus`. Results report `scanned`, the number of occurrences read from Exchange, so a small result set is evidence and not a silently truncated list; when `more_items` is true, pass `next_page_token` as `page_token` to continue. The `calendars` action hides Deleted Items by default; pass `include_deleted: true` to include recoverable calendars marked with `deleted: true`.
 - `exchange_contacts`: `search`, `get`, and `get_photo`.
+- `exchange_rules`: `list` and `get` for server-side Inbox rules, the rules Exchange runs on arrival whether or not a client is open. Each rule reports its `rule_id`, `priority`, `is_enabled`, and its `conditions`, `exceptions`, and `actions` in the EWS vocabulary (for example `contains_subject_strings`, `from_addresses`, `move_to_folder`, `forward_to_recipients`). Folder targets carry a `folder_ref` and display name, and the `folder_ref` works in `exchange_mail`. `outlook_rule_blob_exists` reports whether Outlook keeps its own copy of the rules, which matters for changes below. `preview` runs a rule against mail already in a folder (default `inbox`) without changing anything; see below.
 
 Mutation tools are absent by default and can be enabled by capability in the protected configuration file.
 
@@ -58,15 +59,26 @@ mailbox = "personal-user@example.com"
 The server is read-only by default. To advertise mutation tools, set this in the protected configuration file and restart the MCP server:
 
 ```toml
-mutable = ["mailbox", "calendar", "contacts"]
+mutable = ["mailbox", "calendar", "contacts", "rules"]
 ```
 
-Use `mutable = ["all"]` as shorthand for all three capabilities. The setting applies to every configured account. Supported scopes and additional actions are:
+Use `mutable = ["all"]` as shorthand for all four capabilities. The setting applies to every configured account. Supported scopes and additional actions are:
 
 - `mailbox` adds `send`, `set_read`, `move`, and `delete` to `exchange_mail`. `send` accepts an `attachments` array containing multiple absolute local file paths; the server reads and uploads those files directly so their contents do not pass through model tokens.
 - `calendar` adds `create`, `update`, `move`, `delete`, `respond`, `create_calendar`, and `delete_calendar` to `exchange_events`. Event creation and updates support native Exchange reminder lead times. `update` is a patch: it writes only the fields supplied, so changing a location cannot blank the subject, times, body, or attendees. It reads the event first and reports `attendees` and `meeting_updates`, and sends meeting invitations only when the event has attendees, overridable with `send_meeting_updates`. The stored event is returned in the same result so a caller can verify the change without a second call.
 - Recurring series: results report `is_recurring`, `is_occurrence`, and `is_series_master`, and a series master reports its `recurrence` pattern (frequency, interval, days, day of month, week number, month, range). `create` and `update` accept a `recurrence` pattern, and `all_occurrences: true` edits the whole series, which Exchange only allows through a series master; a `search` row is an expanded occurrence, so the tool reports that instead of sending a request Exchange would reject. `recurrence_timezone` takes a Windows name such as `W. Europe Standard Time`.
 - `contacts` adds `create`, `update`, `delete`, `set_photo`, and `delete_photo` to `exchange_contacts`. Contacts support notes, birthdays, three email addresses, common phone numbers, and pictures; `get_photo` is always read-only and returns native MCP image content. `set_photo` takes an absolute local `path` so image data never passes through model tokens, and accepts only fully decodable JPEG, PNG, or GIF files up to 5 MiB and 25 megapixels.
+
+- `rules` adds `create`, `update`, and `delete` to `exchange_rules`. `create` needs `display_name` and `actions`; it is enabled by default and placed after the last rule unless `priority` says otherwise, and it returns the stored rule with its new `rule_id`. `update` is a patch: `display_name`, `priority`, and `is_enabled` change individually, while a supplied `conditions`, `exceptions`, or `actions` object replaces that whole section, and `{}` clears it. Folder targets take a canonical name such as `junkemail` or a `folder_ref`. When `outlook_rule_blob_exists` is true, Exchange refuses any change unless `remove_outlook_rule_blob: true` is passed, and removing the blob deletes rules that exist only in Outlook on the client; the tool reports this instead of removing it silently. Rules Exchange marks `is_not_supported`, or that report `unmodeled_elements`, are refused for editing because writing them back would drop what this server cannot represent; they can still be deleted. This scope is separate because a forwarding or redirect rule sends mail out of the mailbox indefinitely. It also adds `apply`, described next.
+
+### Running a rule on existing mail
+
+Exchange runs Inbox rules once, when a message arrives, and neither EWS nor OWA on Exchange 2019 has a call that runs one against mail already in a folder. Outlook's "Run Rules Now" evaluates the rule on the client, and so does this server, in two steps:
+
+1. `preview` with `rule_id`, and optionally `folder` and `limit` (messages scanned newest first, default 5000, maximum 50000). It changes nothing and returns the actions, the matching messages, the skipped messages with reasons, and a `plan_token`.
+2. `apply` with that `plan_token`. It refuses if any rule changed since the preview, re-reads every planned message, skips any that left the folder or no longer match, and then acts on exactly the rest. It reports `applied`, `skipped`, and `failed` per message.
+
+To match what Exchange would have done, evaluation accepts only conditions with unambiguous server semantics: `contains_subject_strings` (case-insensitive substring, any listed string), `from_addresses` (the sender's SMTP address equals a listed one), `sent_to_addresses` (any To, Cc, or Bcc address equals a listed one), and `importance`. Replayed actions are `move_to_folder`, `delete` (to Deleted Items), `mark_as_read`, and `stop_processing_rules`; forwarding, redirecting, replies, and permanent deletion are never replayed on old mail. A message is skipped, not guessed, when an earlier enabled rule would have claimed it first, or when its sender and From address differ and only one is listed, since Exchange compares the sender. A rule using anything else, a rule with exceptions, or a rule preceded by an enabled rule that cannot be evaluated, is refused with an error stating that this is a limitation of the server and that the rule itself is fine.
 
 When `mutable` is absent or empty, mutation tools are not registered and cannot be called.
 
@@ -88,10 +100,11 @@ Configure the MCP client to launch the compiled binary over standard input/outpu
 
 ## Security model
 
-- Read-only EWS operations (`FindItem`, `GetItem`, and `FindFolder`) are always available.
+- Read-only EWS operations (`FindItem`, `GetItem`, `FindFolder`, `GetFolder`, and `GetInboxRules`) are always available.
 - Mutation EWS operations are registered only for capabilities explicitly listed in `mutable`.
 - HTTPS required unless the explicitly unsafe test flag is enabled.
 - Response bodies are size-limited.
 - MCP mail searches default to 10 results and are capped at 25 messages per call. The standalone PDF exporter can request up to 100.
 - Mail-folder listings default to 25 results and are capped at 100 folders per call.
 - Credentials are not logged.
+- Each account uses up to four EWS connections. NTLM authenticates a connection, so a request keeps one connection to itself for its whole handshake; concurrent requests no longer fail with HTTP 401.

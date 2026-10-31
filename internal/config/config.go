@@ -88,10 +88,10 @@ func (cfg Config) Validate() error {
 			return fmt.Errorf("account %q ews_url must use HTTPS", name)
 		}
 	}
-	validScopes := map[string]bool{"all": true, "mailbox": true, "calendar": true, "contacts": true}
+	validScopes := map[string]bool{"all": true, "mailbox": true, "calendar": true, "contacts": true, "rules": true}
 	for _, scope := range cfg.Mutable {
 		if !validScopes[scope] {
-			return fmt.Errorf("unknown mutable scope %q (use all, mailbox, calendar, or contacts)", scope)
+			return fmt.Errorf("unknown mutable scope %q (use all, mailbox, calendar, contacts, or rules)", scope)
 		}
 	}
 	return nil

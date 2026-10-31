@@ -239,6 +239,12 @@ func mailFolderXML(value, fallback string) (string, error) {
 	return `<t:FolderId Id="` + escape(value) + `"/>`, nil
 }
 
+// IsDistinguishedMailFolder reports whether name is a canonical EWS folder
+// name such as inbox or junkemail rather than an opaque folder ID.
+func IsDistinguishedMailFolder(name string) bool {
+	return distinguishedMailFolders[strings.ToLower(name)]
+}
+
 func isOpaqueEWSID(value string) bool {
 	if value != strings.TrimSpace(value) || strings.ContainsAny(value, " \t\r\n") {
 		return false

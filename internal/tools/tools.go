@@ -168,7 +168,7 @@ type ListAccountsOutput struct {
 	Accounts []AccountInfo `json:"accounts"`
 }
 
-type MutableScopes struct{ Mailbox, Calendar, Contacts bool }
+type MutableScopes struct{ Mailbox, Calendar, Contacts, Rules bool }
 
 func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount string, mutable MutableScopes) {
 	references := newReferenceStore()
@@ -381,6 +381,7 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 	})
 	registerCalendarTools(server, clients, defaultAccount, mutable.Calendar, references)
 	registerContactTools(server, clients, defaultAccount, mutable.Contacts)
+	registerRuleTools(server, clients, defaultAccount, mutable.Rules, references)
 }
 
 func actionTool[Input any](name, description string, actions []string, mutable bool) *mcp.Tool {

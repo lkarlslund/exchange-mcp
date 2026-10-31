@@ -40,6 +40,16 @@ type eventPageState struct {
 	Seen     []string
 }
 
+// rulePlanState is the exact set of messages a rule preview found, which
+// apply acts on after checking each message and the rules again.
+type rulePlanState struct {
+	Account          string
+	RuleID           string
+	FolderID         string
+	RulesFingerprint string
+	ItemIDs          []string
+}
+
 type referenceEntry struct {
 	Kind       string
 	Account    string
@@ -47,6 +57,7 @@ type referenceEntry struct {
 	MailPage   *mailPageState
 	FolderPage *folderPageState
 	EventPage  *eventPageState
+	RulePlan   *rulePlanState
 }
 
 type referenceStore struct {
@@ -121,6 +132,24 @@ func (s *referenceStore) resolveEventPage(account, token string) (eventPageState
 		return eventPageState{}, fmt.Errorf("event page token %q is unknown or expired; start the search again without a page token", token)
 	}
 	return *entry.EventPage, nil
+}
+
+func (s *referenceStore) rememberRulePlan(plan rulePlanState) string {
+	encoded, _ := json.Marshal(plan)
+	sum := sha256.Sum256(append([]byte("rule-plan\x00"), encoded...))
+	token := "plan_" + base64.RawURLEncoding.EncodeToString(sum[:12])
+	s.put(token, referenceEntry{Kind: "rule-plan", Account: plan.Account, RulePlan: &plan})
+	return token
+}
+
+func (s *referenceStore) resolveRulePlan(account, token string) (rulePlanState, error) {
+	s.mu.RLock()
+	entry, ok := s.entries[token]
+	s.mu.RUnlock()
+	if !ok || entry.Kind != "rule-plan" || entry.RulePlan == nil || (account != "" && entry.Account != account) {
+		return rulePlanState{}, fmt.Errorf("plan token %q is unknown or expired; run preview again", token)
+	}
+	return *entry.RulePlan, nil
 }
 
 func (s *referenceStore) put(reference string, entry referenceEntry) {
