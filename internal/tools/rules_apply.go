@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	defaultRuleScan = 1000
-	maximumRuleScan = 50000
-	ruleListCap     = 50
+	defaultRuleScan  = 1000
+	maximumRuleScan  = 50000
+	ruleListCap      = 50
+	maximumRuleApply = 400
 )
 
 type RuleMessage struct {
@@ -43,15 +44,17 @@ type RulePreviewOutput struct {
 }
 
 type RuleApplyOutput struct {
-	Account  string        `json:"account"`
-	RuleID   string        `json:"rule_id"`
-	RuleName string        `json:"rule_name"`
-	Planned  int           `json:"planned"`
-	Applied  int           `json:"applied"`
-	Skipped  int           `json:"skipped"`
-	Skips    []RuleMessage `json:"skips,omitempty"`
-	Failed   int           `json:"failed"`
-	Failures []RuleMessage `json:"failures,omitempty"`
+	Account       string        `json:"account"`
+	RuleID        string        `json:"rule_id"`
+	RuleName      string        `json:"rule_name"`
+	Planned       int           `json:"planned"`
+	Applied       int           `json:"applied"`
+	Skipped       int           `json:"skipped"`
+	Skips         []RuleMessage `json:"skips,omitempty"`
+	Failed        int           `json:"failed"`
+	Failures      []RuleMessage `json:"failures,omitempty"`
+	Remaining     int           `json:"remaining"`
+	NextPlanToken string        `json:"next_plan_token,omitempty"`
 }
 
 // previewRule evaluates a rule against the messages in a folder without
@@ -138,7 +141,8 @@ func applyRulePlan(ctx context.Context, client *ews.Client, references *referenc
 		return RuleApplyOutput{}, err
 	}
 	out := RuleApplyOutput{Account: account, RuleID: evaluator.Rule.ID, RuleName: evaluator.Rule.DisplayName, Planned: len(plan.ItemIDs)}
-	items, readErrs, err := client.GetRuleItems(ctx, plan.ItemIDs)
+	batchIDs := plan.ItemIDs[:min(len(plan.ItemIDs), maximumRuleApply)]
+	items, readErrs, err := client.GetRuleItems(ctx, batchIDs)
 	if err != nil {
 		return out, fmt.Errorf("re-reading the planned messages failed; nothing was changed: %w", err)
 	}
@@ -148,7 +152,7 @@ func applyRulePlan(ctx context.Context, client *ews.Client, references *referenc
 		switch {
 		case readErrs[i] != nil:
 			reason = "no longer readable, probably moved or deleted: " + readErrs[i].Error()
-			item = ews.RuleItem{ID: plan.ItemIDs[i]}
+			item = ews.RuleItem{ID: batchIDs[i]}
 		case item.ParentFolderID != plan.FolderID:
 			reason = "no longer in the previewed folder"
 		default:
@@ -186,7 +190,7 @@ func applyRulePlan(ctx context.Context, client *ews.Client, references *referenc
 	record := func(step string, indexes []int, errs []error) {
 		for n, err := range errs {
 			if err != nil && failed[indexes[n]] == nil {
-				failed[indexes[n]] = fmt.Errorf("%s failed, so the message was left in place: %w", step, err)
+				failed[indexes[n]] = fmt.Errorf("%s failed; re-read the message before retrying: %w", step, err)
 			}
 		}
 	}
@@ -214,7 +218,13 @@ func applyRulePlan(ctx context.Context, client *ews.Client, references *referenc
 		}
 		record(step, indexes, errs)
 	}
-	return finishApply(references, account, out, confirmed, failed, false), batchErr
+	out = finishApply(references, account, out, confirmed, failed, false)
+	if batchErr == nil && len(plan.ItemIDs) > len(batchIDs) {
+		plan.ItemIDs = plan.ItemIDs[len(batchIDs):]
+		out.Remaining = len(plan.ItemIDs)
+		out.NextPlanToken = references.rememberRulePlan(plan)
+	}
+	return out, batchErr
 }
 
 // finishApply counts the outcome. With interrupted, messages without a

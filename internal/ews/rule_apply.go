@@ -397,7 +397,7 @@ func checkApplicableActions(actions *RuleActions) error {
 	if rest.MoveToFolder != nil && rest.Delete {
 		return errors.New("it both moves and deletes, and the resulting folder is ambiguous")
 	}
-	if !rest.MarkAsRead && rest.MoveToFolder == nil && !rest.Delete {
+	if !rest.MarkAsRead && rest.MoveToFolder == nil && !rest.Delete && !rest.StopProcessingRules {
 		return errors.New("it has no action this tool replays; supported actions are move_to_folder, delete, mark_as_read, and stop_processing_rules")
 	}
 	rest.MoveToFolder, rest.Delete, rest.MarkAsRead, rest.StopProcessingRules = nil, false, false, false
@@ -590,11 +590,18 @@ func (c *Client) batchItems(ctx context.Context, ids []string, action string, re
 		batch := ids[start:min(start+ruleItemBatch, len(ids))]
 		var result batchItemEnvelope
 		if err := c.do(ctx, action, request(batch), &result); err != nil {
+			for i := start; i < len(errs); i++ {
+				errs[i] = fmt.Errorf("operation outcome unconfirmed; re-read before retrying: %w", err)
+			}
 			return errs, err
 		}
 		messages := result.Body.Response.ResponseMessages.Messages
 		if len(messages) != len(batch) {
-			return errs, fmt.Errorf("exchange answered %d of %d %s operations", len(messages), len(batch), action)
+			err := fmt.Errorf("exchange answered %d of %d %s operations", len(messages), len(batch), action)
+			for i := start; i < len(errs); i++ {
+				errs[i] = err
+			}
+			return errs, err
 		}
 		for i, message := range messages {
 			errs[start+i] = responseError(message.ResponseClass, message.ResponseCode, message.MessageText)

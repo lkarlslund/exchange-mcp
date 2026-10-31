@@ -3,6 +3,9 @@ package ews
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -218,5 +221,53 @@ func TestRuleEvaluatorHeaderConditionAndSingleKindException(t *testing.T) {
 	onBehalf.From = smtp("security@example.com")
 	if got := evaluator.Evaluate(onBehalf); got.Match || !strings.Contains(got.Skip, "exception may apply") {
 		t.Errorf("ambiguous exception: %+v", got)
+	}
+}
+
+func TestRuleEvaluatorAcceptsStopOnlyShield(t *testing.T) {
+	shield := InboxRule{ID: "shield", DisplayName: "Shield", Priority: 1, IsEnabled: true,
+		Conditions: &RulePredicates{FromAddresses: []RuleAddress{{Email: "billing@example.com"}}},
+		Actions:    &RuleActions{StopProcessingRules: true}}
+	evaluator, err := NewRuleEvaluator([]InboxRule{shield}, "shield")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := evaluator.Evaluate(message("Invoice", "billing@example.com")); !got.Match {
+		t.Fatalf("shield did not match protected sender: %+v", got)
+	}
+	if got := evaluator.Evaluate(message("Newsletter", "news@example.com")); got.Match {
+		t.Fatalf("shield matched unrelated sender: %+v", got)
+	}
+	if err := checkApplicableActions(&RuleActions{}); err == nil {
+		t.Fatal("empty actions unexpectedly accepted")
+	}
+	if err := checkApplicableActions(&RuleActions{StopProcessingRules: true, ForwardToRecipients: []RuleAddress{{Email: "other@example.com"}}}); err == nil {
+		t.Fatal("unsupported action accepted alongside stop_processing_rules")
+	}
+}
+
+func TestInterruptedMoveBatchDoesNotReportUnconfirmedItemsAsSuccessful(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls > 1 {
+			http.Error(w, "interrupted", http.StatusGatewayTimeout)
+			return
+		}
+		_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><MoveItemResponse><ResponseMessages>`+strings.Repeat(`<MoveItemResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode></MoveItemResponseMessage>`, ruleItemBatch)+`</ResponseMessages></MoveItemResponse></s:Body></s:Envelope>`)
+	}))
+	defer server.Close()
+	ids := make([]string, ruleItemBatch*3)
+	for i := range ids {
+		ids[i] = "item"
+	}
+	errs, err := New(server.URL, "u", "p", "", false).MoveItems(context.Background(), ids, "junkemail")
+	if err == nil {
+		t.Fatal("expected interrupted batch error")
+	}
+	for i, itemErr := range errs {
+		if (i < ruleItemBatch) != (itemErr == nil) {
+			t.Fatalf("item %d outcome: %v", i, itemErr)
+		}
 	}
 }

@@ -108,3 +108,5 @@ Configure the MCP client to launch the compiled binary over standard input/outpu
 - Mail-folder listings default to 25 results and are capped at 100 folders per call.
 - Credentials are not logged.
 - Each account uses up to four EWS connections. NTLM authenticates a connection, so a request keeps one connection to itself for its whole handshake; concurrent requests no longer fail with HTTP 401.
+
+Each rule `apply` call processes at most 400 planned messages. If `next_plan_token` is returned, call `apply` again with that token until `remaining` is zero. Continuations retain the original approved message IDs and rule fingerprint; they do not expand the plan or require another preview. Counts describe the current call. A transport failure can leave the last batch outcome uncertain; preview again to re-evaluate the remaining mail before retrying.
