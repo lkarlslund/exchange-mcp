@@ -21,23 +21,40 @@ const (
 	msgNS   = "http://schemas.microsoft.com/exchange/services/2006/messages"
 )
 
+// connectionCount bounds concurrent EWS requests per account.
+const connectionCount = 4
+
 type Client struct {
 	url      string
 	username string
 	password string
 	mailbox  string
-	http     *http.Client
+	// connections holds single-connection HTTP clients. NTLM authenticates a
+	// TCP connection, not a request: its negotiate, challenge, and
+	// authenticate legs must travel on one connection. With a shared
+	// transport, concurrent requests took over each other's half-finished
+	// handshakes and Exchange answered 401. A request therefore checks out a
+	// client, whose transport holds at most one connection, for its whole
+	// exchange.
+	connections chan *http.Client
 }
 
 func New(endpoint, username, password, mailbox string, insecureSkipVerify bool) *Client {
-	transport := &http.Transport{
-		Proxy:           http.ProxyFromEnvironment,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecureSkipVerify}, //nolint:gosec -- explicit opt-in
-	}
-	return &Client{
+	c := &Client{
 		url: endpoint, username: username, password: password, mailbox: mailbox,
-		http: &http.Client{Transport: ntlmssp.Negotiator{RoundTripper: transport}, Timeout: 45 * time.Second},
+		connections: make(chan *http.Client, connectionCount),
 	}
+	for range connectionCount {
+		transport := &http.Transport{
+			Proxy:               http.ProxyFromEnvironment,
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecureSkipVerify}, //nolint:gosec -- explicit opt-in
+			MaxConnsPerHost:     1,
+			MaxIdleConnsPerHost: 1,
+			IdleConnTimeout:     90 * time.Second,
+		}
+		c.connections <- &http.Client{Transport: ntlmssp.Negotiator{RoundTripper: transport}, Timeout: 45 * time.Second}
+	}
+	return c
 }
 
 func (c *Client) do(ctx context.Context, action, body string, out any) error {
@@ -60,12 +77,7 @@ func (c *Client) doWithLimit(ctx context.Context, action, body string, out any, 
 		req.Header.Set("X-AnchorMailbox", c.mailbox)
 	}
 
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("EWS request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+	data, resp, err := c.roundTrip(req, responseLimit)
 	if err != nil {
 		return err
 	}
@@ -82,6 +94,29 @@ func (c *Client) doWithLimit(ctx context.Context, action, body string, out any, 
 		return errors.New(fault)
 	}
 	return nil
+}
+
+// roundTrip sends req on a connection no other request is using and reads the
+// whole response before releasing it, so the connection is idle and
+// reusable when the next request takes it.
+func (c *Client) roundTrip(req *http.Request, responseLimit int64) ([]byte, *http.Response, error) {
+	var client *http.Client
+	select {
+	case client = <-c.connections:
+	case <-req.Context().Done():
+		return nil, nil, req.Context().Err()
+	}
+	defer func() { c.connections <- client }()
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("EWS request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, resp, nil
 }
 
 type soapFaultEnvelope struct {
