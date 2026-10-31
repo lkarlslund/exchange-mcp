@@ -22,7 +22,7 @@ type ExchangeRulesInput struct {
 	Exceptions            *ews.RulePredicates `json:"exceptions,omitempty" jsonschema:"Conditions that exempt a message from the rule. update replaces the whole exceptions object when supplied, and {} clears it"`
 	Actions               *ews.RuleActions    `json:"actions,omitempty" jsonschema:"What the rule does; required by create. update replaces the whole actions object when supplied"`
 	Folder                string              `json:"folder,omitempty" jsonschema:"Folder preview evaluates, as a canonical name such as inbox or a compact folder_ref; defaults to inbox"`
-	Limit                 int                 `json:"limit,omitempty" jsonschema:"Maximum messages preview scans, newest first; defaults to 5000 and caps at 50000"`
+	Limit                 int                 `json:"limit,omitempty" jsonschema:"Maximum messages preview scans, newest first; defaults to 1000 and caps at 50000. Raise it to cover a large folder; a preview that stopped early reports truncated"`
 	PlanToken             string              `json:"plan_token,omitempty" jsonschema:"plan_token returned by preview; required by apply"`
 	RemoveOutlookRuleBlob bool                `json:"remove_outlook_rule_blob,omitempty" jsonschema:"Required when list reports outlook_rule_blob_exists: Exchange then changes rules only after removing Outlook's rule blob, which deletes rules that exist only in Outlook on the client. Set only after the user agrees"`
 }

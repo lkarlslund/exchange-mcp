@@ -54,7 +54,7 @@ func TestRegisterExposesResourceActionTools(t *testing.T) {
 			name:    "mutable",
 			mutable: MutableScopes{Mailbox: true, Calendar: true, Contacts: true, Rules: true},
 			want: map[string][]string{
-				"exchange_mail":     {"accounts", "search", "get", "folders", "download", "send", "set_read", "move", "delete"},
+				"exchange_mail":     {"accounts", "search", "get", "folders", "download", "send", "set_read", "move", "delete", "create_folder", "rename_folder", "move_folder", "delete_folder"},
 				"exchange_events":   {"calendars", "search", "get", "create", "update", "delete", "respond", "move", "create_calendar", "delete_calendar"},
 				"exchange_contacts": {"search", "get", "get_photo", "create", "update", "delete", "set_photo", "delete_photo"},
 				"exchange_rules":    {"list", "get", "preview", "create", "update", "delete", "apply"},

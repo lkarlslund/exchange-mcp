@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	defaultRuleScan = 5000
+	defaultRuleScan = 1000
 	maximumRuleScan = 50000
 	ruleListCap     = 50
 )

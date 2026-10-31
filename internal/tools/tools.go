@@ -19,14 +19,15 @@ type ExchangeMailInput struct {
 	Sender         string   `json:"sender,omitempty" jsonschema:"Sender name or email address"`
 	After          string   `json:"after,omitempty" jsonschema:"Earliest received date as YYYY-MM-DD, or an RFC3339 timestamp such as 2026-10-28T08:00:00Z for time-of-day precision"`
 	Before         string   `json:"before,omitempty" jsonschema:"Latest received date, inclusive of that whole day, as YYYY-MM-DD, or an RFC3339 timestamp"`
-	Folder         string   `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref"`
+	Folder         string   `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref; for rename_folder, move_folder, and delete_folder, the folder_ref of the folder to change"`
+	Name           string   `json:"name,omitempty" jsonschema:"Folder display name; required by create_folder and rename_folder"`
 	Limit          int      `json:"limit,omitempty" jsonschema:"Maximum results; search defaults to 10 and caps at 25; folders defaults to 25 and caps at 100"`
 	PageToken      string   `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from the preceding matching call; when set, other paging filters are ignored"`
 	MessageRef     string   `json:"message_ref,omitempty" jsonschema:"Compact message_ref returned by the search action"`
 	AttachmentRefs []string `json:"attachment_refs,omitempty" jsonschema:"Compact attachment_ref values returned by get; used by download to select attachments"`
 	Attachments    []string `json:"attachments,omitempty" jsonschema:"Absolute local file paths to attach; send accepts multiple paths and reads the files directly without passing their contents through model tokens"`
-	Destination    string   `json:"destination,omitempty" jsonschema:"For download, an absolute existing local directory where attachments are saved; for move, a canonical folder name or compact folder_ref"`
-	Parent         string   `json:"parent,omitempty" jsonschema:"Canonical folder name or compact folder_ref; used by the folders action"`
+	Destination    string   `json:"destination,omitempty" jsonschema:"For download, an absolute existing local directory where attachments are saved; for move and move_folder, a canonical folder name or compact folder_ref"`
+	Parent         string   `json:"parent,omitempty" jsonschema:"Canonical folder name or compact folder_ref; used by the folders action and by create_folder, which defaults to the top of the mailbox"`
 	Recursive      bool     `json:"recursive,omitempty" jsonschema:"List all folder descendants; used by the folders action"`
 	To             []string `json:"to,omitempty" jsonschema:"Email recipients; required by the send action"`
 	CC             []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
@@ -175,10 +176,11 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 	mailActions := []string{"accounts", "search", "get", "folders", "download"}
 	if mutable.Mailbox {
 		mailActions = append(mailActions, "send", "set_read", "move", "delete")
+		mailActions = append(mailActions, folderActions...)
 	}
 	mcp.AddTool(server, actionTool[ExchangeMailInput](
 		"exchange_mail",
-		"Work with Exchange mail. Read/export actions: accounts, search, get, folders, download. get returns attachment metadata and compact attachment_ref values. download saves every attachment from message_ref or selected attachment_refs into an absolute local destination directory. Mutation actions, when available: send, set_read, move, delete. send accepts multiple absolute local attachment paths. Local file contents stay outside model tokens. Mutation actions change external mailbox state and must only be used when the user explicitly requests that change.",
+		"Work with Exchange mail. Read/export actions: accounts, search, get, folders, download. get returns attachment metadata and compact attachment_ref values. download saves every attachment from message_ref or selected attachment_refs into an absolute local destination directory. Mutation actions, when available: send, set_read, move, delete, create_folder, rename_folder, move_folder, delete_folder. Folder actions take folder_ref values from folders; built-in folders such as inbox cannot be renamed, moved, or deleted; delete_folder moves the folder and everything in it to Deleted Items, and is refused while an Inbox rule files mail into it or a subfolder. send accepts multiple absolute local attachment paths. Local file contents stay outside model tokens. Mutation actions change external mailbox state and must only be used when the user explicitly requests that change.",
 		mailActions,
 		mutable.Mailbox,
 	), func(ctx context.Context, _ *mcp.CallToolRequest, in ExchangeMailInput) (*mcp.CallToolResult, any, error) {
@@ -294,6 +296,16 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 				page.Offset += len(folders)
 				out.NextPageToken = references.rememberFolderPage(page)
 			}
+			return nil, out, err
+		case "create_folder", "rename_folder", "move_folder", "delete_folder":
+			if !mutable.Mailbox {
+				return nil, nil, fmt.Errorf("exchange_mail action %s is disabled", in.Action)
+			}
+			client, account, err := clientFor(clients, defaultAccount, in.Account)
+			if err != nil {
+				return nil, nil, err
+			}
+			out, err := mailFolderAction(ctx, client, references, account, in)
 			return nil, out, err
 		case "send":
 			if !mutable.Mailbox {
