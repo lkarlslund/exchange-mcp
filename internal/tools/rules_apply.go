@@ -80,7 +80,7 @@ func previewRule(ctx context.Context, client *ews.Client, references *referenceS
 	if err != nil {
 		return RulePreviewOutput{}, err
 	}
-	unreadable, err := loadNeededRecipients(ctx, client, evaluator, items)
+	unreadable, err := loadNeededDetails(ctx, client, evaluator, items)
 	if err != nil {
 		return RulePreviewOutput{}, err
 	}
@@ -92,7 +92,7 @@ func previewRule(ctx context.Context, client *ews.Client, references *referenceS
 	for i, item := range items {
 		decision := evaluator.Evaluate(item)
 		if unreadable[i] != nil {
-			decision = ews.RuleDecision{Skip: "undecidable: its recipients could not be read: " + unreadable[i].Error()}
+			decision = ews.RuleDecision{Skip: "undecidable: its recipients and headers could not be read: " + unreadable[i].Error()}
 		}
 		switch {
 		case decision.Match:
@@ -169,42 +169,65 @@ func applyRulePlan(ctx context.Context, client *ews.Client, references *referenc
 		confirmed = append(confirmed, item)
 	}
 
-	ids := make([]string, len(confirmed))
-	for i, item := range confirmed {
-		ids[i] = item.ID
-	}
+	// Actions run in the order Exchange applies them. A message moves or is
+	// deleted only after its earlier actions succeeded, so a failure leaves
+	// it where it was and reports the step that failed.
 	failed := make([]error, len(confirmed))
-	record := func(errs []error) {
-		for i, err := range errs {
-			if err != nil && failed[i] == nil {
-				failed[i] = err
+	pending := func() ([]int, []ews.RuleItem) {
+		var indexes []int
+		var items []ews.RuleItem
+		for i, item := range confirmed {
+			if failed[i] == nil {
+				indexes, items = append(indexes, i), append(items, item)
+			}
+		}
+		return indexes, items
+	}
+	record := func(step string, indexes []int, errs []error) {
+		for n, err := range errs {
+			if err != nil && failed[indexes[n]] == nil {
+				failed[indexes[n]] = fmt.Errorf("%s failed, so the message was left in place: %w", step, err)
 			}
 		}
 	}
 	actions := evaluator.Rule.Actions
-	if len(ids) > 0 && actions.MarkAsRead {
-		errs, err := client.MarkItemsRead(ctx, ids)
-		record(errs)
+	if indexes, items := pending(); actions.MarkAsRead && len(items) > 0 {
+		errs, err := client.MarkItemsRead(ctx, items)
+		record("marking it read", indexes, errs)
 		if err != nil {
-			return finishApply(references, account, out, confirmed, failed), fmt.Errorf("marking messages read failed, so nothing was moved or deleted: %w", err)
+			return finishApply(references, account, out, confirmed, failed, len(items) > 0), fmt.Errorf("marking messages read failed partway, so nothing was moved or deleted: %w", err)
 		}
 	}
 	var batchErr error
-	if len(ids) > 0 {
+	if indexes, items := pending(); len(items) > 0 && (actions.MoveToFolder != nil || actions.Delete) {
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = item.ID
+		}
 		var errs []error
-		switch {
-		case actions.MoveToFolder != nil:
+		step := "moving it to Deleted Items"
+		if actions.MoveToFolder != nil {
+			step = "moving it"
 			errs, batchErr = client.MoveItems(ctx, ids, actions.MoveToFolder.Folder)
-		case actions.Delete:
+		} else {
 			errs, batchErr = client.DeleteItems(ctx, ids)
 		}
-		record(errs)
+		record(step, indexes, errs)
 	}
-	return finishApply(references, account, out, confirmed, failed), batchErr
+	return finishApply(references, account, out, confirmed, failed, false), batchErr
 }
 
-func finishApply(references *referenceStore, account string, out RuleApplyOutput, confirmed []ews.RuleItem, failed []error) RuleApplyOutput {
+// finishApply counts the outcome. With interrupted, messages without a
+// recorded failure were not acted on either and count as skipped.
+func finishApply(references *referenceStore, account string, out RuleApplyOutput, confirmed []ews.RuleItem, failed []error, interrupted bool) RuleApplyOutput {
 	for i, item := range confirmed {
+		if interrupted && failed[i] == nil {
+			out.Skipped++
+			if len(out.Skips) < ruleListCap {
+				out.Skips = append(out.Skips, ruleMessage(references, account, item, "not acted on because an earlier step failed for the batch"))
+			}
+			continue
+		}
 		if failed[i] != nil {
 			out.Failed++
 			if len(out.Failures) < ruleListCap {
@@ -217,17 +240,18 @@ func finishApply(references *referenceStore, account string, out RuleApplyOutput
 	return out
 }
 
-// loadNeededRecipients reads recipients for the items whose outcome depends
-// on them, replacing those items in place. It returns a read error per item.
-func loadNeededRecipients(ctx context.Context, client *ews.Client, evaluator *ews.RuleEvaluator, items []ews.RuleItem) ([]error, error) {
+// loadNeededDetails reads recipients and headers for the items whose outcome
+// depends on them, replacing those items in place. It returns a read error
+// per item.
+func loadNeededDetails(ctx context.Context, client *ews.Client, evaluator *ews.RuleEvaluator, items []ews.RuleItem) ([]error, error) {
 	unreadable := make([]error, len(items))
-	if !evaluator.UsesRecipients() {
+	if !evaluator.UsesDetails() {
 		return unreadable, nil
 	}
 	var indexes []int
 	var ids []string
 	for i, item := range items {
-		if evaluator.NeedsRecipients(item) {
+		if evaluator.NeedsDetails(item) {
 			indexes = append(indexes, i)
 			ids = append(ids, item.ID)
 		}

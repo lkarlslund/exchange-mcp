@@ -107,10 +107,14 @@ func (c *Client) UpdateContact(ctx context.Context, x Contact) (string, error) {
 	if x.ID == "" {
 		return "", errors.New("contact ID is required")
 	}
-	changeKey := ""
-	if x.ChangeKey != "" {
-		changeKey = ` ChangeKey="` + escape(x.ChangeKey) + `"`
+	if x.ChangeKey == "" {
+		key, err := c.currentChangeKey(ctx, x.ID)
+		if err != nil {
+			return "", err
+		}
+		x.ChangeKey = key
 	}
+	changeKey := ` ChangeKey="` + escape(x.ChangeKey) + `"`
 	fields := []struct{ uri, name, value string }{{"contacts:DisplayName", "DisplayName", x.DisplayName}, {"contacts:GivenName", "GivenName", x.GivenName}, {"contacts:Surname", "Surname", x.Surname}, {"contacts:CompanyName", "CompanyName", x.Company}, {"contacts:JobTitle", "JobTitle", x.JobTitle}, {"contacts:Notes", "Notes", x.Notes}, {"contacts:Birthday", "Birthday", x.Birthday}}
 	var updates strings.Builder
 	for _, f := range fields {

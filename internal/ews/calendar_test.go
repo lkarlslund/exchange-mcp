@@ -145,7 +145,7 @@ func TestUpdateEventWritesOnlySuppliedFields(t *testing.T) {
 	defer server.Close()
 
 	client := New(server.URL, "user", "password", "", false)
-	id, err := client.UpdateEvent(context.Background(), CalendarEvent{ID: "a", Location: "Eksempelvej 1, 8000 Aarhus C"}, UpdateOptions{Fields: []string{"location"}, MeetingUpdates: MeetingUpdatesNone})
+	id, err := client.UpdateEvent(context.Background(), CalendarEvent{ID: "a", ChangeKey: "ck", Location: "Eksempelvej 1, 8000 Aarhus C"}, UpdateOptions{Fields: []string{"location"}, MeetingUpdates: MeetingUpdatesNone})
 	if err != nil {
 		t.Fatalf("UpdateEvent() error = %v", err)
 	}
@@ -195,7 +195,7 @@ func TestUpdateEventAllOccurrencesSetsAffectedInstances(t *testing.T) {
 	defer server.Close()
 
 	_, err := New(server.URL, "user", "password", "", false).UpdateEvent(context.Background(),
-		CalendarEvent{ID: "master", Location: "Eksempelvej 1"},
+		CalendarEvent{ID: "master", ChangeKey: "ck", Location: "Eksempelvej 1"},
 		UpdateOptions{Fields: []string{"location"}, AllOccurrences: true})
 	if err != nil {
 		t.Fatalf("UpdateEvent() error = %v", err)
@@ -216,7 +216,7 @@ func TestUpdateEventDefaultsToChangedAttendees(t *testing.T) {
 	defer server.Close()
 
 	if _, err := New(server.URL, "user", "password", "", false).UpdateEvent(context.Background(),
-		CalendarEvent{ID: "a", Subject: "New"}, UpdateOptions{Fields: []string{"subject"}}); err != nil {
+		CalendarEvent{ID: "a", ChangeKey: "ck", Subject: "New"}, UpdateOptions{Fields: []string{"subject"}}); err != nil {
 		t.Fatalf("UpdateEvent() error = %v", err)
 	}
 	if !strings.Contains(requestBody, `SendMeetingInvitationsOrCancellations="SendToChangedAndSaveCopy"`) {

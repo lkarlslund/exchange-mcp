@@ -549,10 +549,14 @@ func (c *Client) UpdateEvent(ctx context.Context, e CalendarEvent, opts UpdateOp
 			}
 		}
 	}
-	changeKey := ""
-	if e.ChangeKey != "" {
-		changeKey = ` ChangeKey="` + escape(e.ChangeKey) + `"`
+	if e.ChangeKey == "" {
+		key, err := c.currentChangeKey(ctx, e.ID)
+		if err != nil {
+			return "", err
+		}
+		e.ChangeKey = key
 	}
+	changeKey := ` ChangeKey="` + escape(e.ChangeKey) + `"`
 	affected := ""
 	if opts.AllOccurrences {
 		affected = ` AffectedEventInstances="AllOccurrences"`

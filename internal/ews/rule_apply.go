@@ -13,11 +13,13 @@ import (
 
 // Exchange runs Inbox rules once, on delivery. Applying a rule to messages
 // already in a folder therefore means evaluating it here, so the evaluator
-// accepts only conditions whose server semantics are unambiguous and reports
+// accepts only predicates whose server semantics are unambiguous and reports
 // every message it cannot decide instead of guessing:
 //
 //   - contains_subject_strings: case-insensitive substring of the subject,
 //     any listed string (MAPI RES_CONTENT, FL_SUBSTRING|FL_IGNORECASE).
+//   - contains_header_strings: the same test against the stored transport
+//     headers (PR_TRANSPORT_MESSAGE_HEADERS), the property Exchange checks.
 //   - from_addresses: the sender's address equals a listed address. Exchange
 //     compares the sender (PR_SENDER_SEARCH_KEY), which can differ from the
 //     From header on mail sent on behalf of someone; when the two disagree
@@ -25,25 +27,31 @@ import (
 //   - sent_to_addresses: any To, Cc, or Bcc recipient equals a listed address.
 //   - importance: equals the listed value.
 //
-// All conditions must hold. Rules with exceptions or any other predicate are
-// refused, as are earlier enabled rules that cannot be evaluated, because a
-// message an earlier rule claims never reaches a later one.
+// All conditions must hold. Exceptions use the same predicates and exempt a
+// message that matches them, but only a single kind of exception predicate
+// is accepted: with several kinds, whether Exchange requires all or any of
+// them is not established here, so such rules are refused. Earlier enabled
+// rules must be evaluable too, because a message an earlier rule claims
+// never reaches a later one.
 
 const ruleItemBatch = 100
 
 // RuleItem is the part of a mail item that rule evaluation reads.
+// Recipients and Headers are filled only when DetailsLoaded is set.
 type RuleItem struct {
-	ID               string
-	ParentFolderID   string
-	ItemClass        string
-	Subject          string
-	Received         time.Time
-	Sender           RuleRecipient
-	From             RuleRecipient
-	Importance       string
-	IsRead           bool
-	Recipients       []RuleRecipient
-	RecipientsLoaded bool
+	ID             string
+	ChangeKey      string
+	ParentFolderID string
+	ItemClass      string
+	Subject        string
+	Received       time.Time
+	Sender         RuleRecipient
+	From           RuleRecipient
+	Importance     string
+	IsRead         bool
+	Recipients     []RuleRecipient
+	Headers        string
+	DetailsLoaded  bool
 }
 
 type RuleRecipient struct {
@@ -69,58 +77,53 @@ const (
 	unknown
 )
 
-// ruleMatcher evaluates one rule's conditions.
-type ruleMatcher struct {
-	rule       InboxRule
+// predicateMatcher evaluates one RulePredicates value; every set predicate
+// must hold.
+type predicateMatcher struct {
 	subjects   []string
+	headers    []string
 	from       map[string]bool
 	sentTo     map[string]bool
 	importance string
 }
 
-func compileRuleConditions(rule InboxRule) (*ruleMatcher, error) {
-	if rule.IsNotSupported {
-		return nil, errors.New("Exchange marks it as not supported by Exchange Web Services, so its full conditions are not visible")
-	}
-	if len(rule.Unmodeled) > 0 {
-		return nil, fmt.Errorf("it contains elements this server does not understand (%s)", strings.Join(rule.Unmodeled, ", "))
-	}
-	if rule.Exceptions != nil && !reflect.DeepEqual(*rule.Exceptions, RulePredicates{}) {
-		return nil, errors.New("it has exceptions, which this tool does not evaluate")
-	}
-	m := &ruleMatcher{rule: rule}
-	if rule.Conditions == nil {
-		return m, nil
-	}
-	rest := *rule.Conditions
-	m.subjects = make([]string, 0, len(rest.ContainsSubjectStrings))
-	for _, value := range rest.ContainsSubjectStrings {
-		if value != "" {
-			m.subjects = append(m.subjects, strings.ToLower(value))
-		}
-	}
+const supportedPredicates = "contains_subject_strings, contains_header_strings, from_addresses, sent_to_addresses, and importance"
+
+func compilePredicates(section string, p RulePredicates) (*predicateMatcher, error) {
+	m := &predicateMatcher{subjects: lowered(p.ContainsSubjectStrings), headers: lowered(p.ContainsHeaderStrings)}
 	var err error
-	if m.from, err = smtpSet("from_addresses", rest.FromAddresses); err != nil {
+	if m.from, err = smtpSet(section, "from_addresses", p.FromAddresses); err != nil {
 		return nil, err
 	}
-	if m.sentTo, err = smtpSet("sent_to_addresses", rest.SentToAddresses); err != nil {
+	if m.sentTo, err = smtpSet(section, "sent_to_addresses", p.SentToAddresses); err != nil {
 		return nil, err
 	}
-	if rest.Importance != "" {
-		canonical, ok := ruleImportance[strings.ToLower(rest.Importance)]
+	if p.Importance != "" {
+		canonical, ok := ruleImportance[strings.ToLower(p.Importance)]
 		if !ok {
-			return nil, fmt.Errorf("its importance condition %q is not recognized", rest.Importance)
+			return nil, fmt.Errorf("its importance %s %q is not recognized", section, p.Importance)
 		}
 		m.importance = canonical
 	}
-	rest.ContainsSubjectStrings, rest.FromAddresses, rest.SentToAddresses, rest.Importance = nil, nil, nil, ""
+	rest := p
+	rest.ContainsSubjectStrings, rest.ContainsHeaderStrings, rest.FromAddresses, rest.SentToAddresses, rest.Importance = nil, nil, nil, nil, ""
 	if !reflect.DeepEqual(rest, RulePredicates{}) {
-		return nil, fmt.Errorf("it uses conditions this tool does not evaluate exactly (%s); supported conditions are contains_subject_strings, from_addresses, sent_to_addresses, and importance", strings.Join(setPredicateNames(rest), ", "))
+		return nil, fmt.Errorf("it uses %ss this tool does not evaluate exactly (%s); supported %ss are %s", section, strings.Join(setPredicateNames(rest), ", "), section, supportedPredicates)
 	}
 	return m, nil
 }
 
-func smtpSet(name string, addresses []RuleAddress) (map[string]bool, error) {
+func lowered(values []string) []string {
+	var out []string
+	for _, value := range values {
+		if value != "" {
+			out = append(out, strings.ToLower(value))
+		}
+	}
+	return out
+}
+
+func smtpSet(section, name string, addresses []RuleAddress) (map[string]bool, error) {
 	if len(addresses) == 0 {
 		return nil, nil
 	}
@@ -128,7 +131,7 @@ func smtpSet(name string, addresses []RuleAddress) (map[string]bool, error) {
 	for _, address := range addresses {
 		email, ok := RuleRecipient{Email: address.Email, RoutingType: address.RoutingType}.smtp()
 		if !ok {
-			return nil, fmt.Errorf("its %s condition lists %q, which is not an SMTP address", name, address.Email)
+			return nil, fmt.Errorf("its %s %s lists %q, which is not an SMTP address", name, section, address.Email)
 		}
 		set[email] = true
 	}
@@ -153,19 +156,26 @@ func setPredicateNames(p RulePredicates) []string {
 	return names
 }
 
-func (m *ruleMatcher) usesRecipients() bool { return len(m.sentTo) > 0 }
+func (m *predicateMatcher) usesDetails() bool { return len(m.sentTo) > 0 || len(m.headers) > 0 }
 
-// evaluate returns the rule's verdict and, when unknown, why. With
-// ignoreRecipients the recipient condition is treated as satisfied, which
-// tells whether reading the recipients could change the outcome.
-func (m *ruleMatcher) evaluate(item RuleItem, ignoreRecipients bool) (truth, string) {
+// evaluate returns the verdict and, when unknown, why. With ignoreDetails
+// the recipient and header predicates count as satisfied, which tells
+// whether reading those details could change the outcome.
+func (m *predicateMatcher) evaluate(item RuleItem, ignoreDetails bool) (truth, string) {
 	verdicts := []func() (truth, string){
-		func() (truth, string) { return m.subjectMatches(item) },
-		func() (truth, string) { return m.importanceMatches(item) },
+		func() (truth, string) { return containsAny(item.Subject, m.subjects), "" },
+		func() (truth, string) { return m.importanceMatches(item), "" },
 		func() (truth, string) { return m.senderMatches(item) },
 	}
-	if !ignoreRecipients {
-		verdicts = append(verdicts, func() (truth, string) { return m.recipientsMatch(item) })
+	if !ignoreDetails {
+		verdicts = append(verdicts,
+			func() (truth, string) {
+				return m.detailsMatch(item, len(m.headers) > 0, func() (truth, string) { return containsAny(item.Headers, m.headers), "" })
+			},
+			func() (truth, string) {
+				return m.detailsMatch(item, len(m.sentTo) > 0, func() (truth, string) { return m.recipientsMatch(item) })
+			},
+		)
 	}
 	result, reason := yes, ""
 	for _, verdict := range verdicts {
@@ -179,27 +189,37 @@ func (m *ruleMatcher) evaluate(item RuleItem, ignoreRecipients bool) (truth, str
 	return result, reason
 }
 
-func (m *ruleMatcher) subjectMatches(item RuleItem) (truth, string) {
-	if len(m.subjects) == 0 {
-		return yes, ""
+func containsAny(text string, lowerValues []string) truth {
+	if len(lowerValues) == 0 {
+		return yes
 	}
-	subject := strings.ToLower(item.Subject)
-	for _, value := range m.subjects {
-		if strings.Contains(subject, value) {
-			return yes, ""
+	text = strings.ToLower(text)
+	for _, value := range lowerValues {
+		if strings.Contains(text, value) {
+			return yes
 		}
 	}
-	return no, ""
+	return no
 }
 
-func (m *ruleMatcher) importanceMatches(item RuleItem) (truth, string) {
+func (m *predicateMatcher) importanceMatches(item RuleItem) truth {
 	if m.importance == "" || strings.EqualFold(item.Importance, m.importance) {
+		return yes
+	}
+	return no
+}
+
+func (m *predicateMatcher) detailsMatch(item RuleItem, used bool, match func() (truth, string)) (truth, string) {
+	if !used {
 		return yes, ""
 	}
-	return no, ""
+	if !item.DetailsLoaded {
+		return unknown, "its recipients and headers were not read"
+	}
+	return match()
 }
 
-func (m *ruleMatcher) senderMatches(item RuleItem) (truth, string) {
+func (m *predicateMatcher) senderMatches(item RuleItem) (truth, string) {
 	if len(m.from) == 0 {
 		return yes, ""
 	}
@@ -227,13 +247,7 @@ func (m *ruleMatcher) senderMatches(item RuleItem) (truth, string) {
 	return no, ""
 }
 
-func (m *ruleMatcher) recipientsMatch(item RuleItem) (truth, string) {
-	if len(m.sentTo) == 0 {
-		return yes, ""
-	}
-	if !item.RecipientsLoaded {
-		return unknown, "the recipients were not read"
-	}
+func (m *predicateMatcher) recipientsMatch(item RuleItem) (truth, string) {
 	undecided := ""
 	for _, recipient := range item.Recipients {
 		email, ok := recipient.smtp()
@@ -248,6 +262,68 @@ func (m *ruleMatcher) recipientsMatch(item RuleItem) (truth, string) {
 		return unknown, fmt.Sprintf("recipient %q is not an SMTP address", undecided)
 	}
 	return no, ""
+}
+
+// ruleMatcher evaluates a rule: all conditions, minus its exceptions.
+type ruleMatcher struct {
+	rule       InboxRule
+	conditions *predicateMatcher
+	exceptions *predicateMatcher
+}
+
+func compileRule(rule InboxRule) (*ruleMatcher, error) {
+	if rule.IsNotSupported {
+		return nil, errors.New("Exchange marks it as not supported by Exchange Web Services, so its full conditions are not visible")
+	}
+	if len(rule.Unmodeled) > 0 {
+		return nil, fmt.Errorf("it contains elements this server does not understand (%s)", strings.Join(rule.Unmodeled, ", "))
+	}
+	m := &ruleMatcher{rule: rule}
+	var conditions RulePredicates
+	if rule.Conditions != nil {
+		conditions = *rule.Conditions
+	}
+	var err error
+	if m.conditions, err = compilePredicates("condition", conditions); err != nil {
+		return nil, err
+	}
+	if rule.Exceptions != nil && !reflect.DeepEqual(*rule.Exceptions, RulePredicates{}) {
+		if kinds := setPredicateNames(*rule.Exceptions); len(kinds) > 1 {
+			return nil, fmt.Errorf("its exceptions combine several kinds (%s), and whether Exchange exempts a message on any or only on all of them is not established", strings.Join(kinds, ", "))
+		}
+		if m.exceptions, err = compilePredicates("exception", *rule.Exceptions); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m *ruleMatcher) usesDetails() bool {
+	return m.conditions.usesDetails() || (m.exceptions != nil && m.exceptions.usesDetails())
+}
+
+// needsDetails reports whether reading item's recipients and headers could
+// change this rule's verdict.
+func (m *ruleMatcher) needsDetails(item RuleItem) bool {
+	if item.DetailsLoaded || !m.usesDetails() {
+		return false
+	}
+	verdict, _ := m.conditions.evaluate(item, true)
+	return verdict != no
+}
+
+func (m *ruleMatcher) evaluate(item RuleItem) (truth, string) {
+	verdict, reason := m.conditions.evaluate(item, false)
+	if verdict == no || m.exceptions == nil {
+		return verdict, reason
+	}
+	switch exempt, why := m.exceptions.evaluate(item, false); exempt {
+	case yes:
+		return no, ""
+	case unknown:
+		return unknown, "its exception may apply: " + why
+	}
+	return verdict, reason
 }
 
 // NotApplicableError reports that this server cannot replay a rule on
@@ -288,7 +364,7 @@ func NewRuleEvaluator(rules []InboxRule, ruleID string) (*RuleEvaluator, error) 
 	if target == nil {
 		return nil, fmt.Errorf("rule %q does not exist; run list for current rule IDs", ruleID)
 	}
-	matcher, err := compileRuleConditions(*target)
+	matcher, err := compileRule(*target)
 	if err != nil {
 		return nil, &NotApplicableError{Rule: target.DisplayName, Reason: err.Error()}
 	}
@@ -300,7 +376,7 @@ func NewRuleEvaluator(rules []InboxRule, ruleID string) (*RuleEvaluator, error) 
 		if rule.ID == target.ID || !rule.IsEnabled || rule.Priority >= target.Priority {
 			continue
 		}
-		earlier, err := compileRuleConditions(rule)
+		earlier, err := compileRule(rule)
 		if err != nil {
 			return nil, &NotApplicableError{Rule: target.DisplayName, Reason: fmt.Sprintf(
 				"rule %q (priority %d) runs before it, and %v, so the server cannot tell which messages that earlier rule would have handled first", rule.DisplayName, rule.Priority, err)}
@@ -331,16 +407,25 @@ func checkApplicableActions(actions *RuleActions) error {
 	return nil
 }
 
-// NeedsRecipients reports whether deciding item requires its recipients.
-func (e *RuleEvaluator) NeedsRecipients(item RuleItem) bool {
-	if item.RecipientsLoaded {
-		return false
-	}
-	for _, matcher := range append([]*ruleMatcher{e.target}, e.earlier...) {
-		if !matcher.usesRecipients() {
-			continue
+func (e *RuleEvaluator) matchers() []*ruleMatcher {
+	return append([]*ruleMatcher{e.target}, e.earlier...)
+}
+
+// NeedsDetails reports whether deciding item requires its recipients and
+// headers, which only a per-item read returns.
+func (e *RuleEvaluator) NeedsDetails(item RuleItem) bool {
+	for _, matcher := range e.matchers() {
+		if matcher.needsDetails(item) {
+			return true
 		}
-		if verdict, _ := matcher.evaluate(item, true); verdict != no {
+	}
+	return false
+}
+
+// UsesDetails reports whether any evaluated rule reads recipients or headers.
+func (e *RuleEvaluator) UsesDetails() bool {
+	for _, matcher := range e.matchers() {
+		if matcher.usesDetails() {
 			return true
 		}
 	}
@@ -348,7 +433,7 @@ func (e *RuleEvaluator) NeedsRecipients(item RuleItem) bool {
 }
 
 func (e *RuleEvaluator) Evaluate(item RuleItem) RuleDecision {
-	verdict, reason := e.target.evaluate(item, false)
+	verdict, reason := e.target.evaluate(item)
 	switch verdict {
 	case no:
 		return RuleDecision{}
@@ -356,7 +441,7 @@ func (e *RuleEvaluator) Evaluate(item RuleItem) RuleDecision {
 		return RuleDecision{Skip: "undecidable: " + reason}
 	}
 	for _, earlier := range e.earlier {
-		switch got, why := earlier.evaluate(item, false); got {
+		switch got, why := earlier.evaluate(item); got {
 		case yes:
 			return RuleDecision{Skip: fmt.Sprintf("rule %q (priority %d) runs first and also matches", earlier.rule.DisplayName, earlier.rule.Priority)}
 		case unknown:
@@ -364,16 +449,6 @@ func (e *RuleEvaluator) Evaluate(item RuleItem) RuleDecision {
 		}
 	}
 	return RuleDecision{Match: true}
-}
-
-// UsesRecipients reports whether any evaluated rule reads recipients.
-func (e *RuleEvaluator) UsesRecipients() bool {
-	for _, matcher := range append([]*ruleMatcher{e.target}, e.earlier...) {
-		if matcher.usesRecipients() {
-			return true
-		}
-	}
-	return false
 }
 
 // FolderID resolves a canonical folder name or opaque ID to the folder's ID.
@@ -396,6 +471,10 @@ func (c *Client) FolderID(ctx context.Context, folder string) (string, error) {
 	}
 	return rm.Folders.Items[0].FolderID.ID, nil
 }
+
+// transportHeadersProperty is PR_TRANSPORT_MESSAGE_HEADERS, the stored
+// header block that a header-string rule condition searches.
+const transportHeadersProperty = `<t:ExtendedFieldURI PropertyTag="0x007D" PropertyType="String"/>`
 
 const ruleItemProperties = `<t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:DateTimeReceived"/>` +
 	`<t:FieldURI FieldURI="item:ItemClass"/><t:FieldURI FieldURI="item:Importance"/><t:FieldURI FieldURI="item:ParentFolderId"/>` +
@@ -430,7 +509,7 @@ func (c *Client) ScanFolderForRules(ctx context.Context, folderID string, maximu
 	return items, true, nil
 }
 
-// GetRuleItems reads items by ID, including recipients. errs[i] is set when
+// GetRuleItems reads items by ID, including recipients and transport headers. errs[i] is set when
 // item i could not be read, for example because it was moved or deleted.
 func (c *Client) GetRuleItems(ctx context.Context, ids []string) (items []RuleItem, errs []error, err error) {
 	items = make([]RuleItem, len(ids))
@@ -439,6 +518,7 @@ func (c *Client) GetRuleItems(ctx context.Context, ids []string) (items []RuleIt
 		batch := ids[start:min(start+ruleItemBatch, len(ids))]
 		body := `<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>` + ruleItemProperties +
 			`<t:FieldURI FieldURI="message:ToRecipients"/><t:FieldURI FieldURI="message:CcRecipients"/><t:FieldURI FieldURI="message:BccRecipients"/>` +
+			transportHeadersProperty +
 			`</t:AdditionalProperties></m:ItemShape><m:ItemIds>` + itemIDsXML(batch) + `</m:ItemIds></m:GetItem>`
 		var result getRuleItemsEnvelope
 		if err := c.do(ctx, "GetItem", body, &result); err != nil {
@@ -463,12 +543,23 @@ func (c *Client) GetRuleItems(ctx context.Context, ids []string) (items []RuleIt
 	return items, errs, nil
 }
 
-// MarkItemsRead marks items read. errs[i] reports a failure for ids[i].
-func (c *Client) MarkItemsRead(ctx context.Context, ids []string) ([]error, error) {
+// MarkItemsRead marks items read. Exchange requires each item's current
+// change key for an update, so items carry the key from their last read; an
+// item changed since then fails with a conflict instead of being
+// overwritten. errs[i] reports a failure for items[i].
+func (c *Client) MarkItemsRead(ctx context.Context, items []RuleItem) ([]error, error) {
+	keys := make(map[string]string, len(items))
+	ids := make([]string, len(items))
+	for i, item := range items {
+		if item.ChangeKey == "" {
+			return nil, fmt.Errorf("item %d has no change key; read it again before updating it", i)
+		}
+		ids[i], keys[item.ID] = item.ID, item.ChangeKey
+	}
 	return c.batchItems(ctx, ids, "UpdateItem", func(batch []string) string {
 		var changes strings.Builder
 		for _, id := range batch {
-			changes.WriteString(`<t:ItemChange><t:ItemId Id="` + escape(id) + `"/><t:Updates><t:SetItemField><t:FieldURI FieldURI="message:IsRead"/>` +
+			changes.WriteString(`<t:ItemChange><t:ItemId Id="` + escape(id) + `" ChangeKey="` + escape(keys[id]) + `"/><t:Updates><t:SetItemField><t:FieldURI FieldURI="message:IsRead"/>` +
 				`<t:Message><t:IsRead>true</t:IsRead></t:Message></t:SetItemField></t:Updates></t:ItemChange>`)
 		}
 		return `<m:UpdateItem ConflictResolution="AutoResolve" MessageDisposition="SaveOnly"><m:ItemChanges>` + changes.String() + `</m:ItemChanges></m:UpdateItem>`
@@ -534,7 +625,8 @@ func (m mailboxXML) recipient() RuleRecipient {
 type ruleItemXML struct {
 	XMLName xml.Name
 	ItemID  struct {
-		ID string `xml:"Id,attr"`
+		ID        string `xml:"Id,attr"`
+		ChangeKey string `xml:"ChangeKey,attr"`
 	} `xml:"ItemId"`
 	ParentFolderID struct {
 		ID string `xml:"Id,attr"`
@@ -549,15 +641,26 @@ type ruleItemXML struct {
 	To         []mailboxXML `xml:"ToRecipients>Mailbox"`
 	Cc         []mailboxXML `xml:"CcRecipients>Mailbox"`
 	Bcc        []mailboxXML `xml:"BccRecipients>Mailbox"`
+	Extended   []struct {
+		Field struct {
+			PropertyTag string `xml:"PropertyTag,attr"`
+		} `xml:"ExtendedFieldURI"`
+		Value string `xml:"Value"`
+	} `xml:"ExtendedProperty"`
 }
 
-func (x ruleItemXML) ruleItem(withRecipients bool) RuleItem {
+func (x ruleItemXML) ruleItem(withDetails bool) RuleItem {
 	item := RuleItem{
-		ID: x.ItemID.ID, ParentFolderID: x.ParentFolderID.ID, ItemClass: x.ItemClass, Subject: x.Subject, Received: x.Received,
+		ID: x.ItemID.ID, ChangeKey: x.ItemID.ChangeKey, ParentFolderID: x.ParentFolderID.ID, ItemClass: x.ItemClass, Subject: x.Subject, Received: x.Received,
 		Sender: x.Sender.recipient(), From: x.From.recipient(), Importance: x.Importance, IsRead: x.IsRead,
-		RecipientsLoaded: withRecipients,
+		DetailsLoaded: withDetails,
 	}
-	if withRecipients {
+	if withDetails {
+		for _, property := range x.Extended {
+			if strings.EqualFold(property.Field.PropertyTag, "0x7d") || strings.EqualFold(property.Field.PropertyTag, "0x007d") {
+				item.Headers = property.Value
+			}
+		}
 		for _, group := range [][]mailboxXML{x.To, x.Cc, x.Bcc} {
 			for _, mailbox := range group {
 				item.Recipients = append(item.Recipients, mailbox.recipient())

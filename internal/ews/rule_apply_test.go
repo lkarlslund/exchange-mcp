@@ -1,6 +1,7 @@
 package ews
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -87,13 +88,13 @@ func TestRuleEvaluatorRecipients(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := message("x", "someone@example.com")
-	if !evaluator.NeedsRecipients(item) {
+	if !evaluator.NeedsDetails(item) {
 		t.Fatal("recipient rule does not ask for recipients")
 	}
 	if got := evaluator.Evaluate(item); got.Match {
 		t.Fatalf("matched without recipients: %+v", got)
 	}
-	item.RecipientsLoaded = true
+	item.DetailsLoaded = true
 	item.Recipients = []RuleRecipient{smtp("me@example.com"), smtp("Alerts@Example.com")}
 	if got := evaluator.Evaluate(item); !got.Match {
 		t.Fatalf("Bcc/Cc/To recipient did not match: %+v", got)
@@ -108,7 +109,10 @@ func TestRuleEvaluatorRefusesWhatItCannotDecide(t *testing.T) {
 	base := func() []InboxRule { return rulesForApply() }
 	tests := map[string]func([]InboxRule){
 		"unsupported condition": func(r []InboxRule) { r[1].Conditions.ContainsBodyStrings = []string{"x"} },
-		"exceptions":            func(r []InboxRule) { r[1].Exceptions = &RulePredicates{Importance: "High"} },
+		"mixed exceptions": func(r []InboxRule) {
+			r[1].Exceptions = &RulePredicates{Importance: "High", ContainsSubjectStrings: []string{"x"}}
+		},
+		"unsupported exception": func(r []InboxRule) { r[1].Exceptions = &RulePredicates{HasAttachments: true} },
 		"forwarding action":     func(r []InboxRule) { r[1].Actions.ForwardToRecipients = []RuleAddress{{Email: "x@example.com"}} },
 		"non-SMTP address":      func(r []InboxRule) { r[1].Conditions.FromAddresses[0].RoutingType = "EX" },
 		"earlier rule unknown":  func(r []InboxRule) { r[0].Conditions.HasAttachments = true },
@@ -130,5 +134,89 @@ func TestRuleEvaluatorRefusesWhatItCannotDecide(t *testing.T) {
 	// Disabled earlier rules never run on delivery, so they do not block.
 	if _, err := NewRuleEvaluator(base(), "news"); err != nil {
 		t.Fatalf("disabled unsupported rule blocked evaluation: %v", err)
+	}
+}
+
+// Exchange 2019 refuses UpdateItem without a change key
+// (ErrorChangeKeyRequiredForWriteOperations), so an update that was not
+// given one reads it first and sends it.
+func TestSetMessageReadSendsTheCurrentChangeKey(t *testing.T) {
+	var requests []string
+	client := folderServer(t, &requests, func(action string) string {
+		if action == "GetItem" {
+			return `<GetItemResponse><ResponseMessages><GetItemResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode>` +
+				`<Items><Message><ItemId Id="item" ChangeKey="CK1"/></Message></Items></GetItemResponseMessage></ResponseMessages></GetItemResponse>`
+		}
+		return `<UpdateItemResponse><ResponseMessages><UpdateItemResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode></UpdateItemResponseMessage></ResponseMessages></UpdateItemResponse>`
+	})
+	if err := client.SetMessageRead(context.Background(), "item", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 || !strings.Contains(requests[1], `<t:ItemId Id="item" ChangeKey="CK1"/>`) {
+		t.Fatalf("requests = %q", requests)
+	}
+}
+
+func TestMarkItemsReadRequiresChangeKeys(t *testing.T) {
+	var requests []string
+	client := folderServer(t, &requests, func(string) string {
+		return `<UpdateItemResponse><ResponseMessages>` +
+			`<UpdateItemResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode></UpdateItemResponseMessage>` +
+			`<UpdateItemResponseMessage ResponseClass="Error"><MessageText>changed</MessageText><ResponseCode>ErrorIrresolvableConflict</ResponseCode></UpdateItemResponseMessage>` +
+			`</ResponseMessages></UpdateItemResponse>`
+	})
+	if _, err := client.MarkItemsRead(context.Background(), []RuleItem{{ID: "a"}}); err == nil {
+		t.Fatal("MarkItemsRead without a change key unexpectedly succeeded")
+	}
+	errs, err := client.MarkItemsRead(context.Background(), []RuleItem{{ID: "a", ChangeKey: "k1"}, {ID: "b", ChangeKey: "k2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs[0] != nil || errs[1] == nil || !strings.Contains(errs[1].Error(), "ErrorIrresolvableConflict") {
+		t.Fatalf("per-item errors = %v", errs)
+	}
+	if !strings.Contains(requests[len(requests)-1], `<t:ItemId Id="b" ChangeKey="k2"/>`) {
+		t.Fatalf("request lacks change key: %s", requests[len(requests)-1])
+	}
+}
+
+func TestRuleEvaluatorHeaderConditionAndSingleKindException(t *testing.T) {
+	rules := []InboxRule{{ID: "m", DisplayName: "Marketing", Priority: 1, IsEnabled: true,
+		Conditions: &RulePredicates{ContainsHeaderStrings: []string{"List-Unsubscribe"}},
+		Exceptions: &RulePredicates{FromAddresses: []RuleAddress{{Email: "security@example.com"}}},
+		Actions:    &RuleActions{MoveToFolder: &RuleFolder{Folder: "junkemail"}}}}
+	evaluator, err := NewRuleEvaluator(rules, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withHeaders := func(sender, headers string) RuleItem {
+		item := message("x", sender)
+		item.DetailsLoaded, item.Headers = true, headers
+		return item
+	}
+	if item := message("x", "shop@example.com"); !evaluator.NeedsDetails(item) {
+		t.Fatal("header condition does not ask for headers")
+	}
+	tests := []struct {
+		name  string
+		item  RuleItem
+		match bool
+		skip  string
+	}{
+		{"header present, case-insensitive", withHeaders("shop@example.com", "Received: x\r\nlist-unsubscribe: <mailto:u@example.com>\r\n"), true, ""},
+		{"header absent", withHeaders("shop@example.com", "Received: x\r\n"), false, ""},
+		{"exception exempts the sender", withHeaders("security@example.com", "List-Unsubscribe: <x>"), false, ""},
+		{"no stored headers", withHeaders("shop@example.com", ""), false, ""},
+	}
+	for _, tt := range tests {
+		got := evaluator.Evaluate(tt.item)
+		if got.Match != tt.match || (tt.skip == "" && got.Skip != "") {
+			t.Errorf("%s: Evaluate() = %+v, want match=%v", tt.name, got, tt.match)
+		}
+	}
+	onBehalf := withHeaders("assistant@example.com", "List-Unsubscribe: <x>")
+	onBehalf.From = smtp("security@example.com")
+	if got := evaluator.Evaluate(onBehalf); got.Match || !strings.Contains(got.Skip, "exception may apply") {
+		t.Errorf("ambiguous exception: %+v", got)
 	}
 }

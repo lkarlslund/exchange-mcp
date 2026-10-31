@@ -154,8 +154,12 @@ func (c *Client) SetMessageRead(ctx context.Context, id string, isRead bool) err
 	if strings.TrimSpace(id) == "" {
 		return errors.New("message ID is required")
 	}
+	changeKey, err := c.currentChangeKey(ctx, id)
+	if err != nil {
+		return err
+	}
 	body := `<m:UpdateItem ConflictResolution="AutoResolve" MessageDisposition="SaveOnly">` +
-		`<m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(id) + `"/><t:Updates>` +
+		`<m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(id) + `" ChangeKey="` + escape(changeKey) + `"/><t:Updates>` +
 		`<t:SetItemField><t:FieldURI FieldURI="message:IsRead"/><t:Message><t:IsRead>` +
 		fmt.Sprintf("%t", isRead) + `</t:IsRead></t:Message></t:SetItemField>` +
 		`</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`
@@ -206,6 +210,41 @@ func (c *Client) deleteItem(ctx context.Context, id, deleteType string) error {
 	}
 	rm := result.Body.Response.ResponseMessages.Message
 	return responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText)
+}
+
+// currentChangeKey reads an item's current change key. Exchange refuses an
+// UpdateItem without one (ErrorChangeKeyRequiredForWriteOperations), so an
+// update that was not handed a key reads it first.
+func (c *Client) currentChangeKey(ctx context.Context, id string) (string, error) {
+	body := `<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape><m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:GetItem>`
+	var result struct {
+		Messages []struct {
+			ResponseClass string `xml:"ResponseClass,attr"`
+			MessageText   string `xml:"MessageText"`
+			ResponseCode  string `xml:"ResponseCode"`
+			Items         struct {
+				Items []struct {
+					ItemID struct {
+						ChangeKey string `xml:"ChangeKey,attr"`
+					} `xml:"ItemId"`
+				} `xml:",any"`
+			} `xml:"Items"`
+		} `xml:"Body>GetItemResponse>ResponseMessages>GetItemResponseMessage"`
+	}
+	if err := c.do(ctx, "GetItem", body, &result); err != nil {
+		return "", err
+	}
+	if len(result.Messages) != 1 {
+		return "", errors.New("exchange did not answer the change key read")
+	}
+	message := result.Messages[0]
+	if err := responseError(message.ResponseClass, message.ResponseCode, message.MessageText); err != nil {
+		return "", err
+	}
+	if len(message.Items.Items) == 0 || message.Items.Items[0].ItemID.ChangeKey == "" {
+		return "", errors.New("exchange did not return the item's change key")
+	}
+	return message.Items.Items[0].ItemID.ChangeKey, nil
 }
 
 func mailboxesXML(element string, addresses []string) string {
