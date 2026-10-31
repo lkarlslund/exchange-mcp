@@ -46,15 +46,21 @@ func TestApplyContinuesExactApprovedPlan(t *testing.T) {
 		ids[i] = fmt.Sprintf("item-%d", i)
 	}
 	token := refs.rememberRulePlan(rulePlanState{Account: "work", RuleID: "shield", FolderID: "inbox-id", RulesFingerprint: rulesFingerprint(rules), ItemIDs: ids})
-	for round, count := range []int{400, 400, 400, 149} {
-		out, err := applyRulePlan(context.Background(), client, refs, "work", rules, token)
+	processed := 0
+	for round, count := range []int{100, 400, 400, 400, 49} {
+		limit := 0
+		if round == 0 {
+			limit = 100
+		}
+		out, err := applyRulePlan(context.Background(), client, refs, "work", rules, token, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if out.Applied != count || out.Failed != 0 || out.Skipped != 0 {
 			t.Fatalf("round %d: %+v", round, out)
 		}
-		if out.Remaining != 1349-min((round+1)*400, 1349) {
+		processed += count
+		if out.Remaining != 1349-processed {
 			t.Fatalf("remaining: %+v", out)
 		}
 		token = out.NextPlanToken
@@ -66,5 +72,66 @@ func TestApplyContinuesExactApprovedPlan(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("%s read %d times", id, count)
 		}
+	}
+}
+
+func TestPreviewSeparatesMatchAndScanLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		limit, scan, matched, scanned int
+		truncated                     bool
+	}{
+		{"skip nonmatches", 2, 5, 2, 4, true},
+		{"scan bound", 2, 3, 1, 3, true},
+		{"folder exhausted", 3, 5, 2, 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, _ := io.ReadAll(r.Body)
+				body := ""
+				if strings.Contains(r.Header.Get("SOAPAction"), "GetFolder") {
+					body = `<GetFolderResponse><ResponseMessages><GetFolderResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode><Folders><Folder><FolderId Id="inbox-id"/></Folder></Folders></GetFolderResponseMessage></ResponseMessages></GetFolderResponse>`
+				} else {
+					var req struct {
+						Body struct {
+							Find struct {
+								Page struct {
+									Size int `xml:"MaxEntriesReturned,attr"`
+								} `xml:"IndexedPageItemView"`
+							} `xml:"FindItem"`
+						} `xml:"Body"`
+					}
+					if err := xml.Unmarshal(data, &req); err != nil {
+						t.Error(err)
+						return
+					}
+					size := min(req.Body.Find.Page.Size, 5)
+					var items strings.Builder
+					for i := 1; i <= size; i++ {
+						subject := "other"
+						if i%2 == 0 {
+							subject = "match"
+						}
+						fmt.Fprintf(&items, `<Message><ItemId Id="item-%d"/><ItemClass>IPM.Note</ItemClass><Subject>%s</Subject></Message>`, i, subject)
+					}
+					body = fmt.Sprintf(`<FindItemResponse><ResponseMessages><FindItemResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode><RootFolder IncludesLastItemInRange="%t"><Items>%s</Items></RootFolder></FindItemResponseMessage></ResponseMessages></FindItemResponse>`, size == 5, items.String())
+				}
+				fmt.Fprintf(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>%s</s:Body></s:Envelope>`, body)
+			}))
+			defer backend.Close()
+			refs := newReferenceStore()
+			rules := []ews.InboxRule{{ID: "r", DisplayName: "R", Priority: 1, IsEnabled: true, Conditions: &ews.RulePredicates{ContainsSubjectStrings: []string{"match"}}, Actions: &ews.RuleActions{StopProcessingRules: true}}}
+			out, err := previewRule(context.Background(), ews.New(backend.URL, "u", "p", "", false), refs, "work", rules, ExchangeRulesInput{RuleID: "r", Limit: tc.limit, ScanLimit: tc.scan})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Matched != tc.matched || out.Scanned != tc.scanned || out.Truncated != tc.truncated {
+				t.Fatalf("preview: %+v", out)
+			}
+			plan, err := refs.resolveRulePlan("work", out.PlanToken)
+			if err != nil || len(plan.ItemIDs) != tc.matched {
+				t.Fatalf("plan=%+v err=%v", plan, err)
+			}
+		})
 	}
 }

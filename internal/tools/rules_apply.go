@@ -79,7 +79,7 @@ func previewRule(ctx context.Context, client *ews.Client, references *referenceS
 	if err != nil {
 		return RulePreviewOutput{}, err
 	}
-	items, truncated, err := client.ScanFolderForRules(ctx, folderID, clampLimit(in.Limit, defaultRuleScan, maximumRuleScan))
+	items, truncated, err := client.ScanFolderForRules(ctx, folderID, clampLimit(in.ScanLimit, defaultRuleScan, maximumRuleScan))
 	if err != nil {
 		return RulePreviewOutput{}, err
 	}
@@ -89,10 +89,12 @@ func previewRule(ctx context.Context, client *ews.Client, references *referenceS
 	}
 	out := RulePreviewOutput{
 		Account: account, RuleID: evaluator.Rule.ID, RuleName: evaluator.Rule.DisplayName, IsEnabled: evaluator.Rule.IsEnabled,
-		Actions: actions, Scanned: len(items), Truncated: truncated, Matches: []RuleMessage{},
+		Actions: actions, Truncated: truncated, Matches: []RuleMessage{},
 	}
 	var matched []string
+	matchLimit := clampLimit(in.Limit, maximumRuleApply, maximumRuleScan)
 	for i, item := range items {
+		out.Scanned++
 		decision := evaluator.Evaluate(item)
 		if unreadable[i] != nil {
 			decision = ews.RuleDecision{Skip: "undecidable: its recipients and headers could not be read: " + unreadable[i].Error()}
@@ -110,14 +112,18 @@ func previewRule(ctx context.Context, client *ews.Client, references *referenceS
 				out.Skips = append(out.Skips, ruleMessage(references, account, item, decision.Skip))
 			}
 		}
+		if out.Matched >= matchLimit {
+			out.Truncated = truncated || i+1 < len(items)
+			break
+		}
 	}
 	if len(matched) > 0 {
 		out.PlanToken = references.rememberRulePlan(rulePlanState{
 			Account: account, RuleID: evaluator.Rule.ID, FolderID: folderID, RulesFingerprint: rulesFingerprint(rules), ItemIDs: matched,
 		})
 	}
-	if truncated {
-		out.Note = "the folder holds more messages than were scanned; after applying, preview again or raise limit to cover the rest"
+	if out.Truncated {
+		out.Note = "preview stopped at limit or scan_limit; after applying, preview again or raise the relevant limit to cover the rest"
 	}
 	return out, nil
 }
@@ -125,7 +131,7 @@ func previewRule(ctx context.Context, client *ews.Client, references *referenceS
 // applyRulePlan acts on the messages a preview found. It refuses when any
 // rule changed since, and re-reads and re-evaluates every message, skipping
 // those that left the folder or no longer match.
-func applyRulePlan(ctx context.Context, client *ews.Client, references *referenceStore, account string, rules []ews.InboxRule, token string) (RuleApplyOutput, error) {
+func applyRulePlan(ctx context.Context, client *ews.Client, references *referenceStore, account string, rules []ews.InboxRule, token string, limit int) (RuleApplyOutput, error) {
 	if err := requireString("plan_token", token); err != nil {
 		return RuleApplyOutput{}, err
 	}
@@ -141,7 +147,7 @@ func applyRulePlan(ctx context.Context, client *ews.Client, references *referenc
 		return RuleApplyOutput{}, err
 	}
 	out := RuleApplyOutput{Account: account, RuleID: evaluator.Rule.ID, RuleName: evaluator.Rule.DisplayName, Planned: len(plan.ItemIDs)}
-	batchIDs := plan.ItemIDs[:min(len(plan.ItemIDs), maximumRuleApply)]
+	batchIDs := plan.ItemIDs[:min(len(plan.ItemIDs), clampLimit(limit, maximumRuleApply, maximumRuleApply))]
 	items, readErrs, err := client.GetRuleItems(ctx, batchIDs)
 	if err != nil {
 		return out, fmt.Errorf("re-reading the planned messages failed; nothing was changed: %w", err)
