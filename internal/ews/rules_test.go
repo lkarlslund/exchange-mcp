@@ -99,7 +99,7 @@ func TestRuleXMLRoundTripsInSchemaOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `<t:Rule><t:RuleId>AQAAAAAAAAE=</t:RuleId><t:DisplayName>Newsletters</t:DisplayName><t:Priority>1</t:Priority><t:IsEnabled>true</t:IsEnabled>` +
+	want := `<t:Rule><t:RuleId>AQAAAAAAAAE=</t:RuleId><t:DisplayName>Newsletters</t:DisplayName><t:Priority>1</t:Priority><t:IsEnabled>true</t:IsEnabled><t:IsInError>false</t:IsInError>` +
 		`<t:Conditions><t:ContainsSubjectStrings><t:String>newsletter</t:String><t:String>digest</t:String></t:ContainsSubjectStrings>` +
 		`<t:FromAddresses><t:Address><t:Name>News</t:Name><t:EmailAddress>news@example.com</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType></t:Address></t:FromAddresses>` +
 		`<t:WithinSizeRange><t:MinimumSize>10</t:MinimumSize></t:WithinSizeRange></t:Conditions>` +
@@ -149,6 +149,38 @@ func TestRuleXMLValidates(t *testing.T) {
 	}
 }
 
+func TestVerifyStoredPredicates(t *testing.T) {
+	want := InboxRule{Priority: 1, Exceptions: &RulePredicates{
+		FromAddresses: []RuleAddress{{Email: "Billing@Example.com"}}, Importance: "high",
+		ContainsHeaderStrings: []string{"invoice", "receipt", "invoice"},
+		WithinDateRange:       &RuleDateRange{Start: "2026-10-31T12:00:00+01:00"},
+	}}
+	got := InboxRule{ID: "r", Priority: 1, Conditions: &RulePredicates{}, Exceptions: &RulePredicates{
+		FromAddresses: []RuleAddress{{Email: "billing@example.com", Name: "Billing", RoutingType: "SMTP"}}, Importance: "High",
+		ContainsHeaderStrings: []string{"receipt", "invoice"},
+		WithinDateRange:       &RuleDateRange{Start: "2026-10-31T11:00:00Z"},
+	}}
+	if err := want.VerifyStored(got); err != nil {
+		t.Fatalf("equivalent predicates failed verification: %v", err)
+	}
+	if want.Exceptions.FromAddresses[0].Email != "Billing@Example.com" || len(want.Exceptions.ContainsHeaderStrings) != 3 || want.Exceptions.WithinDateRange.Start != "2026-10-31T12:00:00+01:00" {
+		t.Fatal("verification modified the requested predicates")
+	}
+	got.Exceptions.FromAddresses[0].Email = "someone-else@example.com"
+	if err := want.VerifyStored(got); err == nil || !strings.Contains(err.Error(), "exceptions") {
+		t.Fatalf("different exception address: %v", err)
+	}
+	want.Exceptions = &RulePredicates{}
+	got.Exceptions = nil
+	if err := want.VerifyStored(got); err != nil {
+		t.Fatalf("empty and omitted predicates should be equivalent: %v", err)
+	}
+	want.Conditions = &RulePredicates{ContainsHeaderStrings: []string{"List-Unsubscribe"}}
+	if err := want.VerifyStored(got); err == nil || !strings.Contains(err.Error(), "conditions") {
+		t.Fatalf("missing conditions: %v", err)
+	}
+}
+
 func TestUpdateInboxRulesSendsOperationsAndReportsErrors(t *testing.T) {
 	var requestBody string
 	response := ""
@@ -169,7 +201,7 @@ func TestUpdateInboxRulesSendsOperationsAndReportsErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `<m:UpdateInboxRules><m:RemoveOutlookRuleBlob>true</m:RemoveOutlookRuleBlob><m:Operations>` +
-		`<t:CreateRuleOperation><t:Rule><t:DisplayName>r</t:DisplayName><t:Priority>3</t:Priority><t:IsEnabled>true</t:IsEnabled><t:Actions><t:Delete>true</t:Delete></t:Actions></t:Rule></t:CreateRuleOperation>` +
+		`<t:CreateRuleOperation><t:Rule><t:DisplayName>r</t:DisplayName><t:Priority>3</t:Priority><t:IsEnabled>true</t:IsEnabled><t:IsInError>false</t:IsInError><t:Conditions/><t:Exceptions/><t:Actions><t:Delete>true</t:Delete></t:Actions></t:Rule></t:CreateRuleOperation>` +
 		`<t:DeleteRuleOperation><t:RuleId>old</t:RuleId></t:DeleteRuleOperation></m:Operations></m:UpdateInboxRules>`
 	if !strings.Contains(requestBody, want) {
 		t.Fatalf("request = %s\nwant %s", requestBody, want)

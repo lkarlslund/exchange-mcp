@@ -102,10 +102,13 @@ func registerRuleTools(server *mcp.Server, clients map[string]*ews.Client, defau
 			}
 			// UpdateInboxRules does not report the new rule's ID, so read
 			// the rules again and report the one that was not there before.
-			stored, err := view.storedRule(func(after []ews.InboxRule) (ews.InboxRule, bool) {
+			expected := rule
+			// Exchange compacts priorities to consecutive positions.
+			expected.Priority = min(rule.Priority, len(current.Rules)+1)
+			stored, err := view.storedRule(expected, func(after []ews.InboxRule) (ews.InboxRule, bool) {
 				return newRule(current.Rules, after, rule.DisplayName)
 			})
-			return nil, RuleMutationOutput{Account: account, Success: true, RuleID: ruleID(stored), Rule: stored}, err
+			return nil, RuleMutationOutput{Account: account, Success: err == nil, RuleID: ruleID(stored), Rule: stored}, err
 		case "update":
 			existing, err := findRule(current.Rules, in.RuleID)
 			if err != nil {
@@ -118,11 +121,15 @@ func registerRuleTools(server *mcp.Server, clients map[string]*ews.Client, defau
 			if err := client.UpdateInboxRules(ctx, []ews.RuleOperation{{Set: &rule}}, in.RemoveOutlookRuleBlob); err != nil {
 				return nil, nil, err
 			}
-			stored, err := view.storedRule(func(after []ews.InboxRule) (ews.InboxRule, bool) {
+			expected := rule
+			if in.Priority != nil {
+				expected.Priority = min(rule.Priority, len(current.Rules))
+			}
+			stored, err := view.storedRule(expected, func(after []ews.InboxRule) (ews.InboxRule, bool) {
 				found, err := findRule(after, rule.ID)
 				return found, err == nil
 			})
-			return nil, RuleMutationOutput{Account: account, Success: true, RuleID: rule.ID, Rule: stored}, err
+			return nil, RuleMutationOutput{Account: account, Success: err == nil, RuleID: rule.ID, Rule: stored}, err
 		case "delete":
 			if _, err := findRule(current.Rules, in.RuleID); err != nil {
 				return nil, nil, err
@@ -171,17 +178,17 @@ func (v ruleView) present(rules []ews.InboxRule) []ews.InboxRule {
 	return out
 }
 
-func (v ruleView) storedRule(pick func([]ews.InboxRule) (ews.InboxRule, bool)) (*ews.InboxRule, error) {
+func (v ruleView) storedRule(expected ews.InboxRule, pick func([]ews.InboxRule) (ews.InboxRule, bool)) (*ews.InboxRule, error) {
 	after, err := v.client.GetInboxRules(v.ctx)
 	if err != nil {
-		return nil, fmt.Errorf("the change was saved, but reading it back failed: %w", err)
+		return nil, fmt.Errorf("Exchange acknowledged the write, but reading it back failed; the mailbox may already have changed: %w", err)
 	}
 	rule, ok := pick(after.Rules)
 	if !ok {
-		return nil, errors.New("the change was saved, but the rule could not be identified when reading it back; run list")
+		return nil, errors.New("Exchange acknowledged the write, but the rule could not be identified when reading it back; run list before retrying")
 	}
 	presented := v.present([]ews.InboxRule{rule})
-	return &presented[0], nil
+	return &presented[0], expected.VerifyStored(rule)
 }
 
 func ruleForCreate(references *referenceStore, account string, in ExchangeRulesInput, existing []ews.InboxRule) (ews.InboxRule, error) {

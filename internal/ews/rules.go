@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -326,8 +327,98 @@ func ruleXML(rule InboxRule, includeID bool) (string, error) {
 	b.WriteString(textElement("DisplayName", rule.DisplayName))
 	b.WriteString(textElement("Priority", strconv.Itoa(rule.Priority)))
 	b.WriteString(textElement("IsEnabled", strconv.FormatBool(rule.IsEnabled)))
+	b.WriteString(textElement("IsInError", strconv.FormatBool(rule.IsInError)))
+	// Match the Managed API's complete rule representation, including empty
+	// predicate sections. SetRuleOperation replaces a rule, not individual fields.
+	if conditions == "" {
+		conditions = `<t:Conditions/>`
+	}
+	if exceptions == "" {
+		exceptions = `<t:Exceptions/>`
+	}
 	b.WriteString(conditions + exceptions + actions + `</t:Rule>`)
 	return b.String(), nil
+}
+
+// VerifyStored checks the rule properties involved in predicate preservation
+// and ordering after Exchange acknowledges a write. A successful SOAP response
+// alone does not establish that Exchange retained the requested values.
+func (rule InboxRule) VerifyStored(stored InboxRule) error {
+	var differences []string
+	if rule.Priority != stored.Priority {
+		differences = append(differences, fmt.Sprintf("priority: requested %d, stored %d", rule.Priority, stored.Priority))
+	}
+	for _, section := range []struct {
+		name      string
+		want, got *RulePredicates
+	}{
+		{"conditions", rule.Conditions, stored.Conditions},
+		{"exceptions", rule.Exceptions, stored.Exceptions},
+	} {
+		want, wantErr := verificationPredicatesXML(section.name, section.want)
+		got, gotErr := verificationPredicatesXML(section.name, section.got)
+		if wantErr != nil || gotErr != nil || want != got {
+			differences = append(differences, section.name+": stored predicates differ from the requested predicates")
+		}
+	}
+	if len(differences) > 0 {
+		return fmt.Errorf("Exchange acknowledged the write, but rule %q failed readback verification (%s); the mailbox may already have changed; inspect the stored rule before retrying", stored.ID, strings.Join(differences, "; "))
+	}
+	return nil
+}
+
+func verificationPredicatesXML(section string, predicates *RulePredicates) (string, error) {
+	if predicates == nil {
+		return "", nil
+	}
+	p := *predicates
+	// Predicate lists are alternatives; Exchange may reorder or deduplicate
+	// them without changing the rule's behavior. Work on copies for comparison.
+	for _, values := range []*[]string{
+		&p.Categories, &p.ContainsBodyStrings, &p.ContainsHeaderStrings,
+		&p.ContainsRecipientStrings, &p.ContainsSenderStrings,
+		&p.ContainsSubjectOrBodyStrings, &p.ContainsSubjectStrings,
+		&p.FromConnectedAccounts, &p.ItemClasses, &p.MessageClassifications,
+	} {
+		*values = slices.Clone(*values)
+		slices.Sort(*values)
+		*values = slices.Compact(*values)
+	}
+	// Exchange can resolve names and fill in the default SMTP routing type.
+	// Those presentation changes do not change which address a predicate matches.
+	normalize := func(addresses []RuleAddress) []RuleAddress {
+		out := make([]RuleAddress, len(addresses))
+		for i, address := range addresses {
+			address.Name = ""
+			address.RoutingType = strings.ToUpper(address.RoutingType)
+			if address.RoutingType == "" {
+				address.RoutingType = "SMTP"
+			}
+			if address.RoutingType == "SMTP" {
+				address.Email = strings.ToLower(strings.TrimSpace(address.Email))
+			}
+			out[i] = address
+		}
+		slices.SortFunc(out, func(a, b RuleAddress) int {
+			if order := strings.Compare(a.RoutingType, b.RoutingType); order != 0 {
+				return order
+			}
+			return strings.Compare(a.Email, b.Email)
+		})
+		return slices.Compact(out)
+	}
+	p.FromAddresses = normalize(p.FromAddresses)
+	p.SentToAddresses = normalize(p.SentToAddresses)
+	if p.WithinDateRange != nil {
+		dates := *p.WithinDateRange
+		for _, bound := range []*string{&dates.Start, &dates.End} {
+			if instant, err := time.Parse(time.RFC3339, *bound); err == nil {
+				*bound = instant.UTC().Format(time.RFC3339Nano)
+			}
+		}
+		p.WithinDateRange = &dates
+	}
+	return predicatesXML(section, &p)
 }
 
 var (
