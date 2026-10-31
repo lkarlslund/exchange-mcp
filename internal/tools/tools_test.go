@@ -200,3 +200,25 @@ func TestPageTokensRestoreServerSidePagingState(t *testing.T) {
 		t.Fatal("cross-account page token unexpectedly resolved")
 	}
 }
+
+func TestMailSearchParentScopeAndSortSurvivePaging(t *testing.T) {
+	refs := newReferenceStore()
+	ref := refs.rememberObject("folder", "work", ruleFolderID)
+	page, err := mailPageForInput(refs, "work", SearchMailInput{Parent: ref, SortBy: "subject", SortOrder: "ascending", Query: "invoice", Limit: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Folder != ruleFolderID || page.SortBy != "subject" || page.SortOrder != "ascending" {
+		t.Fatalf("page=%+v", page)
+	}
+	page.Offset = 7
+	restored, err := refs.resolveMailPage("work", refs.rememberMailPage(page))
+	if err != nil || restored != page {
+		t.Fatalf("restored=%+v err=%v", restored, err)
+	}
+	for _, in := range []SearchMailInput{{Parent: "inbox", Folder: "sentitems"}, {SortBy: "invalid"}, {SortOrder: "invalid"}} {
+		if _, err := mailPageForInput(refs, "work", in); err == nil {
+			t.Fatalf("accepted invalid input: %+v", in)
+		}
+	}
+}

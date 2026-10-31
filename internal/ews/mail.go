@@ -17,13 +17,15 @@ const (
 )
 
 type SearchOptions struct {
-	Query  string
-	Sender string
-	After  string
-	Before string
-	Folder string
-	Limit  int
-	Offset int
+	SortBy    string
+	SortOrder string
+	Query     string
+	Sender    string
+	After     string
+	Before    string
+	Folder    string
+	Limit     int
+	Offset    int
 }
 
 type ListFolderOptions struct {
@@ -65,6 +67,10 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) ([]Message, boo
 	if opts.Offset < 0 {
 		return nil, false, fmt.Errorf("offset must not be negative")
 	}
+	sortField, sortOrder, err := MailSearchSort(opts.SortBy, opts.SortOrder)
+	if err != nil {
+		return nil, false, err
+	}
 	folder, err := mailFolderXML(opts.Folder, "inbox")
 	if err != nil {
 		return nil, false, err
@@ -82,7 +88,7 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) ([]Message, boo
 		`<t:FieldURI FieldURI="item:Preview"/><t:FieldURI FieldURI="item:HasAttachments"/>` +
 		`<t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/></t:AdditionalProperties></m:ItemShape>` +
 		`<m:IndexedPageItemView MaxEntriesReturned="` + strconv.Itoa(opts.Limit) + `" Offset="` + strconv.Itoa(opts.Offset) + `" BasePoint="Beginning"/>` +
-		`<m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder></m:SortOrder>` +
+		`<m:SortOrder><t:FieldOrder Order="` + sortOrder + `"><t:FieldURI FieldURI="` + sortField + `"/></t:FieldOrder></m:SortOrder>` +
 		`<m:ParentFolderIds>` + folder + `</m:ParentFolderIds>` + queryXML + `</m:FindItem>`
 	var result findItemEnvelope
 	if err := c.do(ctx, "FindItem", body, &result); err != nil {
@@ -380,4 +386,67 @@ type FolderXML struct {
 	ChildCount  int    `xml:"ChildFolderCount"`
 	TotalCount  int    `xml:"TotalCount"`
 	UnreadCount int    `xml:"UnreadCount"`
+}
+
+// MailSearchSort validates and translates the mail search ordering.
+func MailSearchSort(by, order string) (string, string, error) {
+	field := "item:DateTimeReceived"
+	switch by {
+	case "", "received":
+	case "subject":
+		field = "item:Subject"
+	default:
+		return "", "", fmt.Errorf("sort_by must be received or subject")
+	}
+	direction := "Descending"
+	switch strings.ToLower(order) {
+	case "", "descending", "desc":
+	case "ascending", "asc":
+		direction = "Ascending"
+	default:
+		return "", "", fmt.Errorf("sort_order must be ascending or descending")
+	}
+	return field, direction, nil
+}
+
+// ResolveMailSearchFolder accepts a distinguished name, opaque ID, or a
+// display-name path relative to the mailbox root. Ambiguous paths fail closed.
+func (c *Client) ResolveMailSearchFolder(ctx context.Context, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if _, err := mailFolderXML(value, "inbox"); err == nil {
+		return value, nil
+	}
+	parent := "msgfolderroot"
+	for _, part := range strings.Split(strings.ReplaceAll(value, `\`, "/"), "/") {
+		if part == "" {
+			return "", fmt.Errorf("folder path contains an empty component")
+		}
+		found := ""
+		for offset := 0; ; {
+			folders, more, err := c.ListFolders(ctx, ListFolderOptions{Parent: parent, Limit: 100, Offset: offset})
+			if err != nil {
+				return "", err
+			}
+			for _, folder := range folders {
+				if strings.EqualFold(folder.DisplayName, part) {
+					if found != "" {
+						return "", fmt.Errorf("folder path %q is ambiguous; use a folder_ref", value)
+					}
+					found = folder.ID
+				}
+			}
+			if !more {
+				break
+			}
+			if len(folders) == 0 {
+				return "", fmt.Errorf("folder listing made no progress")
+			}
+			offset += len(folders)
+		}
+		if found == "" {
+			return "", fmt.Errorf("folder path %q does not exist; use folders to find a folder_ref", value)
+		}
+		parent = found
+	}
+	return parent, nil
 }

@@ -11,14 +11,16 @@ import (
 const maximumStoredReferences = 4096
 
 type mailPageState struct {
-	Account string
-	Query   string
-	Sender  string
-	After   string
-	Before  string
-	Folder  string
-	Limit   int
-	Offset  int
+	SortBy    string
+	SortOrder string
+	Account   string
+	Query     string
+	Sender    string
+	After     string
+	Before    string
+	Folder    string
+	Limit     int
+	Offset    int
 }
 
 type folderPageState struct {

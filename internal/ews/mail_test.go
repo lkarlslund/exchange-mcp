@@ -204,3 +204,47 @@ func boolString(value bool) string {
 	}
 	return "false"
 }
+
+func TestSearchFolderPathAndAscendingSubjectOrder(t *testing.T) {
+	var requests []string
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		request := string(data)
+		requests = append(requests, request)
+		if strings.Contains(r.Header.Get("SOAPAction"), "FindFolder") {
+			calls++
+			name := "Archives"
+			if calls == 2 {
+				name = "2020"
+				if !strings.Contains(request, `<t:FolderId Id="`+folderID+`"/>`) {
+					t.Error("child lookup not scoped to Archives")
+				}
+			}
+			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><FindFolderResponse><ResponseMessages><FindFolderResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode><RootFolder IncludesLastItemInRange="true"><Folders><Folder><FolderId Id="`+folderID+`"/><DisplayName>`+name+`</DisplayName></Folder></Folders></RootFolder></FindFolderResponseMessage></ResponseMessages></FindFolderResponse></s:Body></s:Envelope>`)
+		} else {
+			_, _ = io.WriteString(w, findItemSuccessResponse(false))
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, "u", "p", "", false)
+	folder, err := client.ResolveMailSearchFolder(context.Background(), `Archives\2020`)
+	if err != nil || folder != folderID {
+		t.Fatalf("folder=%q err=%v", folder, err)
+	}
+	for _, offset := range []int{0, 7} {
+		_, _, err = client.Search(context.Background(), SearchOptions{Folder: folder, SortBy: "subject", SortOrder: "ascending", Limit: 7, Offset: offset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := requests[len(requests)-1]
+		for _, want := range []string{`<t:FieldOrder Order="Ascending"><t:FieldURI FieldURI="item:Subject"/>`, `<m:ParentFolderIds><t:FolderId Id="` + folderID + `"/></m:ParentFolderIds>`} {
+			if !strings.Contains(request, want) {
+				t.Fatalf("missing %s in %s", want, request)
+			}
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("folder path resolved %d times", calls)
+	}
+}

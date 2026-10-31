@@ -13,13 +13,15 @@ import (
 )
 
 type ExchangeMailInput struct {
+	SortBy         string   `json:"sort_by,omitempty" jsonschema:"Search ordering: received (default) or subject"`
+	SortOrder      string   `json:"sort_order,omitempty" jsonschema:"Search direction: descending (default, newest first for received) or ascending"`
 	Action         string   `json:"action" jsonschema:"Operation to perform"`
 	Account        string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
 	Query          string   `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
 	Sender         string   `json:"sender,omitempty" jsonschema:"Sender name or email address"`
 	After          string   `json:"after,omitempty" jsonschema:"Earliest received date as YYYY-MM-DD, or an RFC3339 timestamp such as 2026-10-28T08:00:00Z for time-of-day precision"`
 	Before         string   `json:"before,omitempty" jsonschema:"Latest received date, inclusive of that whole day, as YYYY-MM-DD, or an RFC3339 timestamp"`
-	Folder         string   `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref; for rename_folder, move_folder, and delete_folder, the folder_ref of the folder to change"`
+	Folder         string   `json:"folder,omitempty" jsonschema:"For search: canonical name, compact folder_ref, or mailbox-relative display-name path such as Archives/2020; for rename_folder, move_folder, and delete_folder, the folder_ref of the folder to change"`
 	Name           string   `json:"name,omitempty" jsonschema:"Folder display name; required by create_folder and rename_folder"`
 	Limit          int      `json:"limit,omitempty" jsonschema:"Maximum results; search defaults to 10 and caps at 25; folders defaults to 25 and caps at 100"`
 	PageToken      string   `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from the preceding matching call; when set, other paging filters are ignored"`
@@ -27,7 +29,7 @@ type ExchangeMailInput struct {
 	AttachmentRefs []string `json:"attachment_refs,omitempty" jsonschema:"Compact attachment_ref values returned by get; used by download to select attachments"`
 	Attachments    []string `json:"attachments,omitempty" jsonschema:"Absolute local file paths to attach; send accepts multiple paths and reads the files directly without passing their contents through model tokens"`
 	Destination    string   `json:"destination,omitempty" jsonschema:"For download, an absolute existing local directory where attachments are saved; for move and move_folder, a canonical folder name or compact folder_ref"`
-	Parent         string   `json:"parent,omitempty" jsonschema:"Canonical folder name or compact folder_ref; used by the folders action and by create_folder, which defaults to the top of the mailbox"`
+	Parent         string   `json:"parent,omitempty" jsonschema:"Canonical folder name or compact folder_ref; also accepted by search as an alias for folder; used by the folders action and by create_folder, which defaults to the top of the mailbox"`
 	Recursive      bool     `json:"recursive,omitempty" jsonschema:"List all folder descendants; used by the folders action"`
 	To             []string `json:"to,omitempty" jsonschema:"Email recipients; required by the send action"`
 	CC             []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
@@ -37,14 +39,17 @@ type ExchangeMailInput struct {
 }
 
 type SearchMailInput struct {
-	Account string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
-	Query   string `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
-	Sender  string `json:"sender,omitempty" jsonschema:"Sender name or email address"`
-	After   string `json:"after,omitempty" jsonschema:"Earliest received date as YYYY-MM-DD, or an RFC3339 timestamp such as 2026-10-28T08:00:00Z for time-of-day precision"`
-	Before  string `json:"before,omitempty" jsonschema:"Latest received date, inclusive of that whole day, as YYYY-MM-DD, or an RFC3339 timestamp"`
-	Folder  string `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref from list_mail_folders; display names are not accepted"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum results from 1 to 25; defaults to 10"`
-	Page    string `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a previous search_mail call; when set, other search fields are ignored"`
+	Parent    string
+	SortBy    string
+	SortOrder string
+	Account   string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
+	Query     string `json:"query,omitempty" jsonschema:"Exchange AQS search terms, such as an exact phrase or subject:invoice"`
+	Sender    string `json:"sender,omitempty" jsonschema:"Sender name or email address"`
+	After     string `json:"after,omitempty" jsonschema:"Earliest received date as YYYY-MM-DD, or an RFC3339 timestamp such as 2026-10-28T08:00:00Z for time-of-day precision"`
+	Before    string `json:"before,omitempty" jsonschema:"Latest received date, inclusive of that whole day, as YYYY-MM-DD, or an RFC3339 timestamp"`
+	Folder    string `json:"folder,omitempty" jsonschema:"Canonical EWS folder name such as inbox or junkemail, or a compact folder_ref from list_mail_folders; display names are not accepted"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum results from 1 to 25; defaults to 10"`
+	Page      string `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a previous search_mail call; when set, other search fields are ignored"`
 }
 
 type MailSummary struct {
@@ -197,7 +202,7 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 			}
 			return nil, out, nil
 		case "search":
-			search := SearchMailInput{Account: in.Account, Query: in.Query, Sender: in.Sender, After: in.After, Before: in.Before, Folder: in.Folder, Limit: in.Limit, Page: in.PageToken}
+			search := SearchMailInput{Parent: in.Parent, SortBy: in.SortBy, SortOrder: in.SortOrder, Account: in.Account, Query: in.Query, Sender: in.Sender, After: in.After, Before: in.Before, Folder: in.Folder, Limit: in.Limit, Page: in.PageToken}
 			var page mailPageState
 			var err error
 			requestedAccount := search.Account
@@ -217,8 +222,12 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 				if err != nil {
 					return nil, nil, err
 				}
+				page.Folder, err = client.ResolveMailSearchFolder(ctx, page.Folder)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
-			messages, more, err := client.Search(ctx, ews.SearchOptions{Query: page.Query, Sender: page.Sender, After: page.After, Before: page.Before, Folder: page.Folder, Limit: page.Limit, Offset: page.Offset})
+			messages, more, err := client.Search(ctx, ews.SearchOptions{SortBy: page.SortBy, SortOrder: page.SortOrder, Query: page.Query, Sender: page.Sender, After: page.After, Before: page.Before, Folder: page.Folder, Limit: page.Limit, Offset: page.Offset})
 			out := SearchMailOutput{Account: account, Messages: summarizeMessages(references, account, messages), MoreItems: more}
 			if more && len(messages) > 0 {
 				page.Offset += len(messages)
@@ -443,13 +452,23 @@ func clampLimit(value, defaultValue, maximum int) int {
 }
 
 func mailPageForInput(references *referenceStore, account string, in SearchMailInput) (mailPageState, error) {
-	folder, err := resolveFolderReference(references, account, in.Folder)
+	if in.Parent != "" && in.Folder != "" && in.Parent != in.Folder {
+		return mailPageState{}, errors.New("search accepts folder or parent; conflicting values are not allowed")
+	}
+	folderInput := in.Folder
+	if folderInput == "" {
+		folderInput = in.Parent
+	}
+	if _, _, err := ews.MailSearchSort(in.SortBy, in.SortOrder); err != nil {
+		return mailPageState{}, err
+	}
+	folder, err := resolveFolderReference(references, account, folderInput)
 	if err != nil {
 		return mailPageState{}, err
 	}
 	return mailPageState{
 		Account: account, Query: in.Query, Sender: in.Sender, After: in.After, Before: in.Before,
-		Folder: folder, Limit: clampLimit(in.Limit, 10, 25),
+		Folder: folder, SortBy: in.SortBy, SortOrder: in.SortOrder, Limit: clampLimit(in.Limit, 10, 25),
 	}, nil
 }
 
