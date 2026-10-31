@@ -228,7 +228,7 @@ func TestSearchFolderPathAndAscendingSubjectOrder(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(server.URL, "u", "p", "", false)
-	folder, err := client.ResolveMailSearchFolder(context.Background(), `Archives\2020`)
+	folder, err := client.ResolveMailFolder(context.Background(), `Archives\2020`)
 	if err != nil || folder != folderID {
 		t.Fatalf("folder=%q err=%v", folder, err)
 	}

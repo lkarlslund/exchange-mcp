@@ -409,9 +409,9 @@ func MailSearchSort(by, order string) (string, string, error) {
 	return field, direction, nil
 }
 
-// ResolveMailSearchFolder accepts a distinguished name, opaque ID, or a
+// ResolveMailFolder accepts a distinguished name, opaque ID, or a
 // display-name path relative to the mailbox root. Ambiguous paths fail closed.
-func (c *Client) ResolveMailSearchFolder(ctx context.Context, value string) (string, error) {
+func (c *Client) ResolveMailFolder(ctx context.Context, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if _, err := mailFolderXML(value, "inbox"); err == nil {
 		return value, nil

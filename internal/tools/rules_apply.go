@@ -71,6 +71,10 @@ func previewRule(ctx context.Context, client *ews.Client, references *referenceS
 	if err != nil {
 		return RulePreviewOutput{}, err
 	}
+	folder, err = client.ResolveMailFolder(ctx, folder)
+	if err != nil {
+		return RulePreviewOutput{}, err
+	}
 	folderID, err := client.FolderID(ctx, folder)
 	if err != nil {
 		return RulePreviewOutput{}, err

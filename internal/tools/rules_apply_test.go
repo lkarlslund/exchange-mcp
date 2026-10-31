@@ -89,8 +89,14 @@ func TestPreviewSeparatesMatchAndScanLimits(t *testing.T) {
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				data, _ := io.ReadAll(r.Body)
 				body := ""
-				if strings.Contains(r.Header.Get("SOAPAction"), "GetFolder") {
-					body = `<GetFolderResponse><ResponseMessages><GetFolderResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode><Folders><Folder><FolderId Id="inbox-id"/></Folder></Folders></GetFolderResponseMessage></ResponseMessages></GetFolderResponse>`
+				if strings.Contains(r.Header.Get("SOAPAction"), "FindFolder") {
+					name := "Archives"
+					if strings.Contains(string(data), `<t:FolderId Id="`+ruleFolderID+`"/>`) {
+						name = "2020"
+					}
+					body = `<FindFolderResponse><ResponseMessages><FindFolderResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode><RootFolder IncludesLastItemInRange="true"><Folders><Folder><FolderId Id="` + ruleFolderID + `"/><DisplayName>` + name + `</DisplayName></Folder></Folders></RootFolder></FindFolderResponseMessage></ResponseMessages></FindFolderResponse>`
+				} else if strings.Contains(r.Header.Get("SOAPAction"), "GetFolder") {
+					body = `<GetFolderResponse><ResponseMessages><GetFolderResponseMessage ResponseClass="Success"><ResponseCode>NoError</ResponseCode><Folders><Folder><FolderId Id="` + ruleFolderID + `"/></Folder></Folders></GetFolderResponseMessage></ResponseMessages></GetFolderResponse>`
 				} else {
 					var req struct {
 						Body struct {
@@ -121,7 +127,7 @@ func TestPreviewSeparatesMatchAndScanLimits(t *testing.T) {
 			defer backend.Close()
 			refs := newReferenceStore()
 			rules := []ews.InboxRule{{ID: "r", DisplayName: "R", Priority: 1, IsEnabled: true, Conditions: &ews.RulePredicates{ContainsSubjectStrings: []string{"match"}}, Actions: &ews.RuleActions{StopProcessingRules: true}}}
-			out, err := previewRule(context.Background(), ews.New(backend.URL, "u", "p", "", false), refs, "work", rules, ExchangeRulesInput{RuleID: "r", Limit: tc.limit, ScanLimit: tc.scan})
+			out, err := previewRule(context.Background(), ews.New(backend.URL, "u", "p", "", false), refs, "work", rules, ExchangeRulesInput{RuleID: "r", Folder: `Archives\2020`, Limit: tc.limit, ScanLimit: tc.scan})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +135,7 @@ func TestPreviewSeparatesMatchAndScanLimits(t *testing.T) {
 				t.Fatalf("preview: %+v", out)
 			}
 			plan, err := refs.resolveRulePlan("work", out.PlanToken)
-			if err != nil || len(plan.ItemIDs) != tc.matched {
+			if err != nil || len(plan.ItemIDs) != tc.matched || plan.FolderID != ruleFolderID {
 				t.Fatalf("plan=%+v err=%v", plan, err)
 			}
 		})

@@ -222,7 +222,7 @@ func Register(server *mcp.Server, clients map[string]*ews.Client, defaultAccount
 				if err != nil {
 					return nil, nil, err
 				}
-				page.Folder, err = client.ResolveMailSearchFolder(ctx, page.Folder)
+				page.Folder, err = client.ResolveMailFolder(ctx, page.Folder)
 				if err != nil {
 					return nil, nil, err
 				}
