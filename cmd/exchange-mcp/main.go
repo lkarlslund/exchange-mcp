@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"example.com/exchange-mcp/internal/config"
 	"example.com/exchange-mcp/internal/ews"
@@ -23,7 +26,11 @@ func main() {
 	mcptools.Register(server, clients, cfg.DefaultAccount, mcptools.MutableScopes{
 		Mailbox: cfg.IsMutable("mailbox"), Calendar: cfg.IsMutable("calendar"), Contacts: cfg.IsMutable("contacts"),
 	})
-	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+	// The MCP client stops the server with SIGTERM; treat that, like a
+	// closed stdin, as a normal shutdown rather than dying by the signal.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
 	}
 }
