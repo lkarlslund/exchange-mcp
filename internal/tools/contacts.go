@@ -18,13 +18,14 @@ type ContactFields struct {
 	Surname       *string `json:"surname,omitempty" jsonschema:"contact: last name"`
 	Company       *string `json:"company,omitempty" jsonschema:"contact: company"`
 	JobTitle      *string `json:"job_title,omitempty" jsonschema:"contact: job title"`
+	Department    *string `json:"department,omitempty" jsonschema:"contact: department"`
 	Email         *string `json:"email,omitempty" jsonschema:"contact: primary email address"`
 	Email2        *string `json:"email_2,omitempty" jsonschema:"contact: second email address"`
 	Email3        *string `json:"email_3,omitempty" jsonschema:"contact: third email address"`
 	BusinessPhone *string `json:"business_phone,omitempty" jsonschema:"contact: business phone"`
 	MobilePhone   *string `json:"mobile_phone,omitempty" jsonschema:"contact: mobile phone"`
 	HomePhone     *string `json:"home_phone,omitempty" jsonschema:"contact: home phone"`
-	Notes         *string `json:"notes,omitempty" jsonschema:"contact: notes"`
+	Notes         *string `json:"notes,omitempty" jsonschema:"contact: notes, stored as the contact's body"`
 	Birthday      *string `json:"birthday,omitempty" jsonschema:"contact: birthday as an ISO 8601 date or timestamp"`
 }
 
@@ -42,6 +43,7 @@ func (f ContactFields) apply(contact *ews.Contact) []string {
 	set("surname", f.Surname, &contact.Surname)
 	set("company", f.Company, &contact.Company)
 	set("job_title", f.JobTitle, &contact.JobTitle)
+	set("department", f.Department, &contact.Department)
 	set("email", f.Email, &contact.Email)
 	set("email_2", f.Email2, &contact.Email2)
 	set("email_3", f.Email3, &contact.Email3)

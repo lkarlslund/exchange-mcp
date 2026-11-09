@@ -2,6 +2,7 @@ package ews
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -30,6 +32,7 @@ type Contact struct {
 	Surname       string `json:"surname,omitempty"`
 	Company       string `json:"company,omitempty"`
 	JobTitle      string `json:"job_title,omitempty"`
+	Department    string `json:"department,omitempty"`
 	Email         string `json:"email,omitempty"`
 	BusinessPhone string `json:"business_phone,omitempty"`
 	MobilePhone   string `json:"mobile_phone,omitempty"`
@@ -74,7 +77,9 @@ func (c *Client) GetContact(ctx context.Context, id string) (Contact, error) {
 	if id == "" {
 		return Contact{}, errors.New("contact ID is required")
 	}
-	body := `<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:GetItem>`
+	// Contact notes are the item body; FindItem cannot return it, so only a
+	// read of one contact reports them.
+	body := `<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape><t:BodyType>Text</t:BodyType></m:ItemShape><m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:GetItem>`
 	var result getContactEnvelope
 	if err := c.do(ctx, "GetItem", body, &result); err != nil {
 		return Contact{}, err
@@ -109,9 +114,67 @@ func (c *Client) CreateContact(ctx context.Context, x Contact) (string, error) {
 	return "", nil
 }
 
-func (c *Client) UpdateContact(ctx context.Context, x Contact) (string, error) {
+// contactFields maps the field names UpdateContact takes to how EWS
+// addresses them. Notes are the item body: contacts:Notes is read-only.
+var contactFields = map[string]struct {
+	uri, element, index, container string
+	value                          func(Contact) string
+}{
+	"display_name":   {uri: "contacts:DisplayName", element: "DisplayName", value: func(x Contact) string { return x.DisplayName }},
+	"given_name":     {uri: "contacts:GivenName", element: "GivenName", value: func(x Contact) string { return x.GivenName }},
+	"surname":        {uri: "contacts:Surname", element: "Surname", value: func(x Contact) string { return x.Surname }},
+	"company":        {uri: "contacts:CompanyName", element: "CompanyName", value: func(x Contact) string { return x.Company }},
+	"job_title":      {uri: "contacts:JobTitle", element: "JobTitle", value: func(x Contact) string { return x.JobTitle }},
+	"department":     {uri: "contacts:Department", element: "Department", value: func(x Contact) string { return x.Department }},
+	"birthday":       {uri: "contacts:Birthday", element: "Birthday", value: func(x Contact) string { return x.Birthday }},
+	"notes":          {uri: "item:Body", element: "Body", value: func(x Contact) string { return x.Notes }},
+	"email":          {uri: "contacts:EmailAddress", index: "EmailAddress1", container: "EmailAddresses", value: func(x Contact) string { return x.Email }},
+	"email_2":        {uri: "contacts:EmailAddress", index: "EmailAddress2", container: "EmailAddresses", value: func(x Contact) string { return x.Email2 }},
+	"email_3":        {uri: "contacts:EmailAddress", index: "EmailAddress3", container: "EmailAddresses", value: func(x Contact) string { return x.Email3 }},
+	"business_phone": {uri: "contacts:PhoneNumber", index: "BusinessPhone", container: "PhoneNumbers", value: func(x Contact) string { return x.BusinessPhone }},
+	"mobile_phone":   {uri: "contacts:PhoneNumber", index: "MobilePhone", container: "PhoneNumbers", value: func(x Contact) string { return x.MobilePhone }},
+	"home_phone":     {uri: "contacts:PhoneNumber", index: "HomePhone", container: "PhoneNumbers", value: func(x Contact) string { return x.HomePhone }},
+}
+
+// contactUpdateXML writes the updates for the named fields. An empty value
+// clears the field: Exchange refuses an empty date or address, so those are
+// deleted rather than set.
+func contactUpdateXML(x Contact, fields []string) (string, error) {
+	var b strings.Builder
+	for _, name := range fields {
+		field, ok := contactFields[name]
+		if !ok {
+			return "", fmt.Errorf("unknown contact field %q", name)
+		}
+		value := field.value(x)
+		switch {
+		case field.element == "Body":
+			b.WriteString(`<t:SetItemField><t:FieldURI FieldURI="item:Body"/><t:Contact><t:Body BodyType="Text">` + escape(value) + `</t:Body></t:Contact></t:SetItemField>`)
+		case field.index != "" && value == "":
+			b.WriteString(`<t:DeleteItemField><t:IndexedFieldURI FieldURI="` + field.uri + `" FieldIndex="` + field.index + `"/></t:DeleteItemField>`)
+		case field.index != "":
+			b.WriteString(indexedContactUpdate(field.uri, field.index, field.container, "Entry", value))
+		case value == "":
+			b.WriteString(`<t:DeleteItemField><t:FieldURI FieldURI="` + field.uri + `"/></t:DeleteItemField>`)
+		default:
+			b.WriteString(`<t:SetItemField><t:FieldURI FieldURI="` + field.uri + `"/><t:Contact><t:` + field.element + `>` + escape(value) + `</t:` + field.element + `></t:Contact></t:SetItemField>`)
+		}
+	}
+	return b.String(), nil
+}
+
+// UpdateContact writes the named fields of x, leaving every other field as
+// it is. Field names are those of the contact's JSON form, such as job_title.
+func (c *Client) UpdateContact(ctx context.Context, x Contact, fields []string) (string, error) {
 	if x.ID == "" {
 		return "", errors.New("contact ID is required")
+	}
+	if len(fields) == 0 {
+		return "", errors.New("no contact fields to update")
+	}
+	updates, err := contactUpdateXML(x, fields)
+	if err != nil {
+		return "", err
 	}
 	if x.ChangeKey == "" {
 		key, err := c.currentChangeKey(ctx, x.ID)
@@ -121,18 +184,7 @@ func (c *Client) UpdateContact(ctx context.Context, x Contact) (string, error) {
 		x.ChangeKey = key
 	}
 	changeKey := ` ChangeKey="` + escape(x.ChangeKey) + `"`
-	fields := []struct{ uri, name, value string }{{"contacts:DisplayName", "DisplayName", x.DisplayName}, {"contacts:GivenName", "GivenName", x.GivenName}, {"contacts:Surname", "Surname", x.Surname}, {"contacts:CompanyName", "CompanyName", x.Company}, {"contacts:JobTitle", "JobTitle", x.JobTitle}, {"contacts:Notes", "Notes", x.Notes}, {"contacts:Birthday", "Birthday", x.Birthday}}
-	var updates strings.Builder
-	for _, f := range fields {
-		updates.WriteString(`<t:SetItemField><t:FieldURI FieldURI="` + f.uri + `"/><t:Contact><t:` + f.name + `>` + escape(f.value) + `</t:` + f.name + `></t:Contact></t:SetItemField>`)
-	}
-	updates.WriteString(indexedContactUpdate("contacts:EmailAddress", "EmailAddress1", "EmailAddresses", "Entry", x.Email))
-	updates.WriteString(indexedContactUpdate("contacts:EmailAddress", "EmailAddress2", "EmailAddresses", "Entry", x.Email2))
-	updates.WriteString(indexedContactUpdate("contacts:EmailAddress", "EmailAddress3", "EmailAddresses", "Entry", x.Email3))
-	updates.WriteString(indexedContactUpdate("contacts:PhoneNumber", "BusinessPhone", "PhoneNumbers", "Entry", x.BusinessPhone))
-	updates.WriteString(indexedContactUpdate("contacts:PhoneNumber", "MobilePhone", "PhoneNumbers", "Entry", x.MobilePhone))
-	updates.WriteString(indexedContactUpdate("contacts:PhoneNumber", "HomePhone", "PhoneNumbers", "Entry", x.HomePhone))
-	body := `<m:UpdateItem ConflictResolution="AutoResolve" MessageDisposition="SaveOnly"><m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(x.ID) + `"` + changeKey + `/><t:Updates>` + updates.String() + `</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`
+	body := `<m:UpdateItem ConflictResolution="AutoResolve" MessageDisposition="SaveOnly"><m:ItemChanges><t:ItemChange><t:ItemId Id="` + escape(x.ID) + `"` + changeKey + `/><t:Updates>` + updates + `</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`
 	var result updateContactEnvelope
 	if err := c.do(ctx, "UpdateItem", body, &result); err != nil {
 		return "", err
@@ -276,8 +328,18 @@ func (c *Client) deleteAttachment(ctx context.Context, id string) error {
 	return responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText)
 }
 
+// contactFieldsXML writes a new contact's fields in schema order. Notes go
+// in the item body, since Exchange silently drops a Notes element.
 func contactFieldsXML(x Contact) string {
-	return `<t:DisplayName>` + escape(x.DisplayName) + `</t:DisplayName><t:GivenName>` + escape(x.GivenName) + `</t:GivenName><t:Surname>` + escape(x.Surname) + `</t:Surname><t:CompanyName>` + escape(x.Company) + `</t:CompanyName><t:JobTitle>` + escape(x.JobTitle) + `</t:JobTitle><t:Notes>` + escape(x.Notes) + `</t:Notes>` + optionalContactElement("Birthday", x.Birthday) + contactEntriesXML("EmailAddresses", "EmailAddress1", x.Email) + contactEntriesXML("EmailAddresses", "EmailAddress2", x.Email2) + contactEntriesXML("EmailAddresses", "EmailAddress3", x.Email3) + contactEntriesXML("PhoneNumbers", "BusinessPhone", x.BusinessPhone) + contactEntriesXML("PhoneNumbers", "MobilePhone", x.MobilePhone) + contactEntriesXML("PhoneNumbers", "HomePhone", x.HomePhone)
+	body := ""
+	if x.Notes != "" {
+		body = `<t:Body BodyType="Text">` + escape(x.Notes) + `</t:Body>`
+	}
+	return body + `<t:DisplayName>` + escape(x.DisplayName) + `</t:DisplayName>` + optionalContactElement("GivenName", x.GivenName) +
+		optionalContactElement("CompanyName", x.Company) + contactEntriesXML("EmailAddresses", map[string]string{"EmailAddress1": x.Email, "EmailAddress2": x.Email2, "EmailAddress3": x.Email3}) +
+		contactEntriesXML("PhoneNumbers", map[string]string{"BusinessPhone": x.BusinessPhone, "HomePhone": x.HomePhone, "MobilePhone": x.MobilePhone}) +
+		optionalContactElement("Birthday", x.Birthday) + optionalContactElement("Department", x.Department) +
+		optionalContactElement("JobTitle", x.JobTitle) + optionalContactElement("Surname", x.Surname)
 }
 func optionalContactElement(name, value string) string {
 	if value == "" {
@@ -285,11 +347,27 @@ func optionalContactElement(name, value string) string {
 	}
 	return `<t:` + name + `>` + escape(value) + `</t:` + name + `>`
 }
-func contactEntriesXML(container, key, value string) string {
-	if value == "" {
+
+// contactEntriesXML writes one indexed container with an entry per
+// non-empty value; EWS allows each container only once per contact.
+func contactEntriesXML(container string, values map[string]string) string {
+	keys := make([]string, 0, len(values))
+	for key, value := range values {
+		if value != "" {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
 		return ""
 	}
-	return `<t:` + container + `><t:Entry Key="` + key + `">` + escape(value) + `</t:Entry></t:` + container + `>`
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(`<t:` + container + `>`)
+	for _, key := range keys {
+		b.WriteString(`<t:Entry Key="` + key + `">` + escape(values[key]) + `</t:Entry>`)
+	}
+	b.WriteString(`</t:` + container + `>`)
+	return b.String()
 }
 func indexedContactUpdate(uri, index, container, entry, value string) string {
 	if value == "" {
@@ -308,7 +386,9 @@ type contactXML struct {
 	Surname     string `xml:"Surname"`
 	Company     string `xml:"CompanyName"`
 	JobTitle    string `xml:"JobTitle"`
+	Department  string `xml:"Department"`
 	Notes       string `xml:"Notes"`
+	Body        string `xml:"Body"`
 	Birthday    string `xml:"Birthday"`
 	HasPicture  bool   `xml:"HasPicture"`
 	Emails      []struct {
@@ -324,7 +404,7 @@ type contactXML struct {
 func convertContacts(items []contactXML) []Contact {
 	out := make([]Contact, 0, len(items))
 	for _, x := range items {
-		c := Contact{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, DisplayName: x.DisplayName, GivenName: x.GivenName, Surname: x.Surname, Company: x.Company, JobTitle: x.JobTitle, Notes: x.Notes, Birthday: x.Birthday, HasPicture: x.HasPicture}
+		c := Contact{ID: x.ID.ID, ChangeKey: x.ID.ChangeKey, DisplayName: x.DisplayName, GivenName: x.GivenName, Surname: x.Surname, Company: x.Company, JobTitle: x.JobTitle, Department: x.Department, Notes: cmp.Or(x.Body, x.Notes), Birthday: x.Birthday, HasPicture: x.HasPicture}
 		for _, e := range x.Emails {
 			if e.Key == "EmailAddress1" {
 				c.Email = e.Value

@@ -383,18 +383,17 @@ func (s *server) updateContact(ctx context.Context, t target, in UpdateInput) (a
 	}
 	out := ChangeOutput{Account: t.account, Success: true, Type: t.typ, Reference: t.ref}
 	if in.ContactFields.supplied() {
-		contact, err := t.client.GetContact(ctx, t.id)
-		if err != nil {
-			return nil, fmt.Errorf("read contact before updating: %w", err)
+		// Only the supplied fields are written, so nothing else can be
+		// blanked; an empty value clears that one field.
+		contact := ews.Contact{ID: t.id, ChangeKey: in.ChangeKey}
+		changed := in.ContactFields.apply(&contact)
+		if in.DisplayName != nil && strings.TrimSpace(contact.DisplayName) == "" {
+			return nil, errors.New("display_name cannot be cleared; a contact needs one")
 		}
-		out.Changed = in.ContactFields.apply(&contact)
-		if err := requireString("display_name", contact.DisplayName); err != nil {
+		if _, err := t.client.UpdateContact(ctx, contact, changed); err != nil {
 			return nil, err
 		}
-		contact.ChangeKey = in.ChangeKey
-		if _, err := t.client.UpdateContact(ctx, contact); err != nil {
-			return nil, err
-		}
+		out.Changed = changed
 	}
 	switch {
 	case in.PhotoPath != "":
