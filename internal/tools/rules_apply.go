@@ -20,7 +20,7 @@ const (
 )
 
 type RuleMessage struct {
-	Reference string `json:"message_ref"`
+	Reference string `json:"ref"`
 	Subject   string `json:"subject"`
 	Sender    string `json:"sender,omitempty"`
 	Received  string `json:"received,omitempty"`

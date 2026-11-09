@@ -41,27 +41,33 @@ type Contact struct {
 	HasPicture    bool   `json:"has_picture"`
 }
 
-func (c *Client) SearchContacts(ctx context.Context, query string, limit int) ([]Contact, error) {
+// SearchContacts reads one page of the default contacts folder, filtered by
+// an AQS query when one is given. more reports whether contacts follow.
+func (c *Client) SearchContacts(ctx context.Context, query string, offset, limit int) ([]Contact, bool, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
+	if offset < 0 {
+		return nil, false, errors.New("offset must not be negative")
+	}
 	queryXML := ""
 	if query != "" {
 		queryXML = "<m:QueryString>" + escape(query) + "</m:QueryString>"
 	}
-	body := `<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="` + strconv.Itoa(limit) + `" Offset="0" BasePoint="Beginning"/>` + queryXML + `<m:ParentFolderIds><t:DistinguishedFolderId Id="contacts"/></m:ParentFolderIds></m:FindItem>`
+	body := `<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="` + strconv.Itoa(limit) + `" Offset="` + strconv.Itoa(offset) + `" BasePoint="Beginning"/>` +
+		`<m:ParentFolderIds><t:DistinguishedFolderId Id="contacts"/></m:ParentFolderIds>` + queryXML + `</m:FindItem>`
 	var result contactItemsEnvelope
 	if err := c.do(ctx, "FindItem", body, &result); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rm := result.Body.Response.ResponseMessages.Message
 	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return convertContacts(rm.RootFolder.Items.Contacts), nil
+	return convertContacts(rm.RootFolder.Items.Contacts), !rm.RootFolder.IncludesLastItemInRange, nil
 }
 
 func (c *Client) GetContact(ctx context.Context, id string) (Contact, error) {
@@ -351,7 +357,8 @@ type contactResponse struct {
 	MessageText   string `xml:"MessageText"`
 	ResponseCode  string `xml:"ResponseCode"`
 	RootFolder    struct {
-		Items struct {
+		IncludesLastItemInRange bool `xml:"IncludesLastItemInRange,attr"`
+		Items                   struct {
 			Contacts []contactXML `xml:"Contact"`
 		} `xml:"Items"`
 	} `xml:"RootFolder"`

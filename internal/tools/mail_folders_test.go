@@ -41,34 +41,45 @@ func fakeEWS(t *testing.T, deletes *int) *ews.Client {
 	return ews.New(server.URL, "user", "password", "", false)
 }
 
+// testServer serves one account named work through client.
+func testServer(client *ews.Client, mutable MutableScopes) *server {
+	return &server{clients: map[string]*ews.Client{"work": client}, defaultAccount: "work", mutable: mutable, references: newReferenceStore()}
+}
+
 func TestDeleteFolderRefusesARuleTargetInItsSubtree(t *testing.T) {
 	deletes := 0
-	client := fakeEWS(t, &deletes)
-	references := newReferenceStore()
-	ref := references.rememberObject("folder", "work", parentFolderID)
-	_, err := mailFolderAction(context.Background(), client, references, "work", ExchangeMailInput{Action: "delete_folder", Folder: ref})
+	s := testServer(fakeEWS(t, &deletes), MutableScopes{Mailbox: true})
+	ref := s.references.rememberObject("folder", "work", parentFolderID)
+	_, err := s.delete(context.Background(), DeleteInput{Ref: ref})
 	if err == nil || !strings.Contains(err.Error(), `"News"`) || !strings.Contains(err.Error(), "nothing was deleted") {
-		t.Fatalf("delete_folder error = %v, want a refusal naming the rule", err)
+		t.Fatalf("delete error = %v, want a refusal naming the rule", err)
 	}
 	if deletes != 0 {
 		t.Fatalf("DeleteFolder was sent %d times despite the refusal", deletes)
 	}
 }
 
-func TestFolderActionsRequireTheirArguments(t *testing.T) {
+func TestFolderChangesRequireTheirArguments(t *testing.T) {
 	deletes := 0
-	client := fakeEWS(t, &deletes)
-	references := newReferenceStore()
-	ref := references.rememberObject("folder", "work", parentFolderID)
-	for _, in := range []ExchangeMailInput{
-		{Action: "create_folder"},
-		{Action: "rename_folder", Folder: ref},
-		{Action: "move_folder", Folder: ref},
-		{Action: "delete_folder"},
-		{Action: "delete_folder", Folder: "folder_unknown"},
-	} {
-		if _, err := mailFolderAction(context.Background(), client, references, "work", in); err == nil {
-			t.Errorf("%+v unexpectedly succeeded", in)
+	s := testServer(fakeEWS(t, &deletes), MutableScopes{Mailbox: true})
+	ctx := context.Background()
+	ref := s.references.rememberObject("folder", "work", parentFolderID)
+	checks := map[string]func() (any, error){
+		"create without name":   func() (any, error) { return s.create(ctx, CreateInput{Type: "folder"}) },
+		"rename without name":   func() (any, error) { return s.update(ctx, UpdateInput{Ref: ref}) },
+		"move without target":   func() (any, error) { return s.move(ctx, MoveInput{Ref: ref}) },
+		"delete without ref":    func() (any, error) { return s.delete(ctx, DeleteInput{}) },
+		"delete expired ref":    func() (any, error) { return s.delete(ctx, DeleteInput{Ref: "folder_unknown"}) },
+		"rename with is_read":   func() (any, error) { return s.update(ctx, UpdateInput{Ref: ref, Name: "x", IsRead: new(bool)}) },
+		"create mail":           func() (any, error) { return s.create(ctx, CreateInput{Name: "x"}) },
+		"create event readonly": func() (any, error) { return s.create(ctx, CreateInput{Type: "event"}) },
+	}
+	for name, check := range checks {
+		if _, err := check(); err == nil {
+			t.Errorf("%s unexpectedly succeeded", name)
 		}
+	}
+	if deletes != 0 {
+		t.Fatalf("DeleteFolder was sent %d times", deletes)
 	}
 }

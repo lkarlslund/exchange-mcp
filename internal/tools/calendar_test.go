@@ -32,12 +32,9 @@ func TestSummarizeEventOffersReferenceAndLocalTime(t *testing.T) {
 		t.Fatalf("end_local = %q, want %q", summary.EndLocal, "Thu 2026-11-05 22:00 CET")
 	}
 
-	resolved, err := resolveEventID(references, "karlslund", summary.Reference)
-	if err != nil {
-		t.Fatalf("resolveEventID() error = %v", err)
-	}
-	if resolved != longEWSID {
-		t.Fatalf("resolveEventID() = %q, want the raw ID", resolved)
+	resolved, err := references.resolveObject("event", "karlslund", summary.Reference)
+	if err != nil || resolved != longEWSID {
+		t.Fatalf("resolveObject() = %q, %v, want the raw ID", resolved, err)
 	}
 }
 
@@ -47,34 +44,9 @@ func TestSummarizeCalendarsOffersReference(t *testing.T) {
 	if len(summaries) != 1 || !strings.HasPrefix(summaries[0].Reference, "cal_") {
 		t.Fatalf("summaries = %+v, want one with a cal_ reference", summaries)
 	}
-	resolved, err := resolveCalendarID(references, "karlslund", summaries[0].Reference)
+	resolved, err := references.resolveObject("calendar", "karlslund", summaries[0].Reference)
 	if err != nil || resolved != longEWSID {
-		t.Fatalf("resolveCalendarID() = %q, %v", resolved, err)
-	}
-}
-
-func TestResolveReferencesPassThroughPlainValues(t *testing.T) {
-	references := newReferenceStore()
-	for _, value := range []string{"", "calendar", "AAMkAGY5", "cal_abc"} {
-		id, err := resolveEventID(references, "karlslund", value)
-		if err != nil || id != value {
-			t.Errorf("resolveEventID(%q) = %q, %v", value, id, err)
-		}
-	}
-	for _, value := range []string{"", "calendar", "AAMkAGY5", "evt_abc"} {
-		id, err := resolveCalendarID(references, "karlslund", value)
-		if err != nil || id != value {
-			t.Errorf("resolveCalendarID(%q) = %q, %v", value, id, err)
-		}
-	}
-}
-
-func TestResolveEventIDReportsExpiredReference(t *testing.T) {
-	if _, err := resolveEventID(newReferenceStore(), "karlslund", "evt_doesnotexist"); err == nil || !strings.Contains(err.Error(), "unknown or expired") {
-		t.Fatalf("resolveEventID() error = %v, want an unknown-or-expired reference error", err)
-	}
-	if _, err := resolveCalendarID(newReferenceStore(), "karlslund", "cal_doesnotexist"); err == nil || !strings.Contains(err.Error(), "unknown or expired") {
-		t.Fatalf("resolveCalendarID() error = %v, want an unknown-or-expired reference error", err)
+		t.Fatalf("resolveObject() = %q, %v", resolved, err)
 	}
 }
 
@@ -103,19 +75,19 @@ func TestLocalTimeIgnoresUnparseableTimestamps(t *testing.T) {
 
 const longEWSID = "AAMkAGY5YzA5NmE3LTJkMDktNDM2Mi04MTlmLWRkMzQxM2U3N2MwNABGAAAAAADhNLC4YRwRS4qBbAPWn7u3BwBuIJTK18FPT6ko5Mp3uEevAAAAAAENAAAjQK8j6SlDSqjanaGRFNFJAAHDdcloAAA="
 
-func TestEventFromResourceInputCarriesRecurrence(t *testing.T) {
-	_, changed := eventFromResourceInput(ExchangeEventsInput{
-		ID: "m", Subject: ptr("Netværksmøde"),
+func TestEventFromFieldsCarriesRecurrence(t *testing.T) {
+	_, changed := eventFromFields(EventFields{
+		Subject:    ptr("Netværksmøde"),
 		Recurrence: &RecurrenceInput{Frequency: "weekly", Interval: 2, DaysOfWeek: []string{"Thursday"}},
-	})
+	}, "m", "")
 	if !slices.Contains(changed, "recurrence") {
 		t.Fatalf("changed = %v, want it to include recurrence", changed)
 	}
-	event, _ := eventFromResourceInput(ExchangeEventsInput{Recurrence: &RecurrenceInput{Frequency: "weekly", DaysOfWeek: []string{"Thursday"}}})
+	event, _ := eventFromFields(EventFields{Recurrence: &RecurrenceInput{Frequency: "weekly", DaysOfWeek: []string{"Thursday"}}}, "", "")
 	if event.Recurrence == nil || event.Recurrence.Frequency != "weekly" || len(event.Recurrence.DaysOfWeek) != 1 {
 		t.Fatalf("recurrence was not mapped: %+v", event.Recurrence)
 	}
-	if event, _ := eventFromResourceInput(ExchangeEventsInput{Subject: ptr("x")}); event.Recurrence != nil {
+	if event, _ := eventFromFields(EventFields{Subject: ptr("x")}, "", ""); event.Recurrence != nil {
 		t.Fatalf("recurrence = %+v, want nil when not supplied", event.Recurrence)
 	}
 }
@@ -152,9 +124,9 @@ func TestEventKind(t *testing.T) {
 
 func ptr(value string) *string { return &value }
 
-func TestEventFromResourceInputIsAPatch(t *testing.T) {
+func TestEventFromFieldsIsAPatch(t *testing.T) {
 	location := "Eksempelvej 1, 8000 Aarhus C"
-	event, changed := eventFromResourceInput(ExchangeEventsInput{ID: "a", Location: &location})
+	event, changed := eventFromFields(EventFields{Location: &location}, "a", "")
 	if !reflect.DeepEqual(changed, []string{"location"}) {
 		t.Fatalf("changed = %v, want [location]", changed)
 	}
@@ -163,20 +135,20 @@ func TestEventFromResourceInputIsAPatch(t *testing.T) {
 	}
 }
 
-func TestEventFromResourceInputNothingSupplied(t *testing.T) {
-	if _, changed := eventFromResourceInput(ExchangeEventsInput{ID: "a"}); len(changed) != 0 {
+func TestEventFromFieldsNothingSupplied(t *testing.T) {
+	if _, changed := eventFromFields(EventFields{}, "a", ""); len(changed) != 0 {
 		t.Fatalf("changed = %v, want empty", changed)
 	}
 }
 
-func TestEventFromResourceInputTracksEveryField(t *testing.T) {
+func TestEventFromFieldsTracksEveryField(t *testing.T) {
 	subject, start, end, body := "Pizza", "2026-11-05T15:00:00Z", "2026-11-05T21:00:00Z", "notes"
 	allDay := true
 	reminder := 60
-	_, changed := eventFromResourceInput(ExchangeEventsInput{
+	_, changed := eventFromFields(EventFields{
 		Subject: &subject, Start: &start, End: &end, Body: &body, IsAllDay: &allDay,
 		ReminderMinutes: &reminder, RequiredAttendees: []string{"ada@example.com"},
-	})
+	}, "", "")
 	want := []string{"subject", "start", "end", "body", "allday", "attendees", "reminder"}
 	if !reflect.DeepEqual(changed, want) {
 		t.Fatalf("changed = %v, want %v", changed, want)

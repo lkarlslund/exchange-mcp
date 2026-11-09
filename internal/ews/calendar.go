@@ -29,6 +29,9 @@ type CalendarEvent struct {
 	ReminderIsSet     bool        `json:"reminder_is_set"`
 	ReminderMinutes   int         `json:"reminder_minutes_before_start,omitempty"`
 	ReminderSpecified bool        `json:"-"`
+	// DeletedOccurrences lists the original start times of occurrences
+	// removed from a recurring series; Exchange keeps nothing else of them.
+	DeletedOccurrences []string `json:"deleted_occurrences,omitempty"`
 }
 
 // Recurrence is the pattern of a recurring series. A CalendarView search
@@ -804,6 +807,9 @@ type calendarEventXML struct {
 	Recurrence      recurrenceXML `xml:"Recurrence"`
 	ReminderIsSet   bool          `xml:"ReminderIsSet"`
 	ReminderMinutes int           `xml:"ReminderMinutesBeforeStart"`
+	Deleted         []struct {
+		Start string `xml:"Start"`
+	} `xml:"DeletedOccurrences>DeletedOccurrence"`
 }
 type attendeeXML struct {
 	Mailbox struct {
@@ -828,6 +834,9 @@ func convertEvents(items []calendarEventXML) []CalendarEvent {
 		}
 		for _, a := range x.Optional {
 			e.OptionalAttendees = append(e.OptionalAttendees, a.Mailbox.Email)
+		}
+		for _, d := range x.Deleted {
+			e.DeletedOccurrences = append(e.DeletedOccurrences, d.Start)
 		}
 		out = append(out, e)
 	}

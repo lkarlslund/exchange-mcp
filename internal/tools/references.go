@@ -10,36 +10,33 @@ import (
 
 const maximumStoredReferences = 4096
 
-type mailPageState struct {
-	SortBy    string
-	SortOrder string
+// searchPhase is one source a search reads in turn: a live folder or calendar,
+// or one of the folders deleted items pass through.
+type searchPhase struct {
+	// Folder is the EWS folder, or for a live event search the calendar.
+	Folder string
+	// DeletedIn is empty for live items, else deleted_items or recoverable_items.
+	DeletedIn string
+}
+
+// searchPageState is everything a search needs to continue where its last
+// page stopped: the filters, the sources left to read, and the position in
+// the first of them.
+type searchPageState struct {
 	Account   string
+	Type      string
 	Query     string
 	Sender    string
-	After     string
-	Before    string
-	Folder    string
-	Limit     int
-	Offset    int
-}
-
-type folderPageState struct {
-	Account   string
-	Parent    string
+	Start     string
+	End       string
+	SortBy    string
+	SortOrder string
 	Recursive bool
 	Limit     int
+	Phases    []searchPhase
 	Offset    int
-}
-
-type eventPageState struct {
-	Account  string
-	Calendar string
-	Start    string
-	End      string
-	Query    string
-	Limit    int
-	ResumeAt string
-	Seen     []string
+	ResumeAt  string
+	Seen      []string
 }
 
 // rulePlanState is the exact set of messages a rule preview found, which
@@ -56,9 +53,7 @@ type referenceEntry struct {
 	Kind       string
 	Account    string
 	ExchangeID string
-	MailPage   *mailPageState
-	FolderPage *folderPageState
-	EventPage  *eventPageState
+	SearchPage *searchPageState
 	RulePlan   *rulePlanState
 }
 
@@ -88,52 +83,31 @@ func (s *referenceStore) resolveObject(kind, account, reference string) (string,
 	return entry.ExchangeID, nil
 }
 
-func (s *referenceStore) rememberMailPage(page mailPageState) string {
-	token := pageReference("mail-page", page)
-	s.put(token, referenceEntry{Kind: "mail-page", Account: page.Account, MailPage: &page})
+func (s *referenceStore) rememberSearchPage(page searchPageState) string {
+	token := pageReference("search-page", page)
+	s.put(token, referenceEntry{Kind: "search-page", Account: page.Account, SearchPage: &page})
 	return token
 }
 
-func (s *referenceStore) resolveMailPage(account, token string) (mailPageState, error) {
+func (s *referenceStore) resolveSearchPage(account, token string) (searchPageState, error) {
 	s.mu.RLock()
 	entry, ok := s.entries[token]
 	s.mu.RUnlock()
-	if !ok || entry.Kind != "mail-page" || entry.MailPage == nil || (account != "" && entry.Account != account) {
-		return mailPageState{}, fmt.Errorf("mail page token %q is unknown or expired; start the search again without a page token", token)
+	if !ok || entry.Kind != "search-page" || entry.SearchPage == nil || (account != "" && entry.Account != account) {
+		return searchPageState{}, fmt.Errorf("page token %q is unknown or expired; start the search again without a page token", token)
 	}
-	return *entry.MailPage, nil
+	page := *entry.SearchPage
+	page.Phases = append([]searchPhase(nil), page.Phases...)
+	page.Seen = append([]string(nil), page.Seen...)
+	return page, nil
 }
 
-func (s *referenceStore) rememberFolderPage(page folderPageState) string {
-	token := pageReference("folder-page", page)
-	s.put(token, referenceEntry{Kind: "folder-page", Account: page.Account, FolderPage: &page})
-	return token
-}
-
-func (s *referenceStore) resolveFolderPage(account, token string) (folderPageState, error) {
+// lookup returns what a reference names, whatever its kind.
+func (s *referenceStore) lookup(reference string) (referenceEntry, bool) {
 	s.mu.RLock()
-	entry, ok := s.entries[token]
-	s.mu.RUnlock()
-	if !ok || entry.Kind != "folder-page" || entry.FolderPage == nil || (account != "" && entry.Account != account) {
-		return folderPageState{}, fmt.Errorf("folder page token %q is unknown or expired; start the listing again without a page token", token)
-	}
-	return *entry.FolderPage, nil
-}
-
-func (s *referenceStore) rememberEventPage(page eventPageState) string {
-	token := pageReference("event-page", page)
-	s.put(token, referenceEntry{Kind: "event-page", Account: page.Account, EventPage: &page})
-	return token
-}
-
-func (s *referenceStore) resolveEventPage(account, token string) (eventPageState, error) {
-	s.mu.RLock()
-	entry, ok := s.entries[token]
-	s.mu.RUnlock()
-	if !ok || entry.Kind != "event-page" || entry.EventPage == nil || (account != "" && entry.Account != account) {
-		return eventPageState{}, fmt.Errorf("event page token %q is unknown or expired; start the search again without a page token", token)
-	}
-	return *entry.EventPage, nil
+	defer s.mu.RUnlock()
+	entry, ok := s.entries[reference]
+	return entry, ok && entry.ExchangeID != ""
 }
 
 func (s *referenceStore) rememberRulePlan(plan rulePlanState) string {
@@ -169,7 +143,7 @@ func (s *referenceStore) put(reference string, entry referenceEntry) {
 
 func shortReference(kind, account, exchangeID string) string {
 	sum := sha256.Sum256([]byte(kind + "\x00" + account + "\x00" + exchangeID))
-	prefix := map[string]string{"message": "msg_", "folder": "folder_", "attachment": "attachment_", "event": "evt_", "calendar": "cal_"}[kind]
+	prefix := map[string]string{"message": "msg_", "folder": "folder_", "attachment": "attachment_", "event": "evt_", "calendar": "cal_", "contact": "con_"}[kind]
 	return prefix + base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
