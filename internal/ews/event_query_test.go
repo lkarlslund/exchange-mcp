@@ -57,7 +57,7 @@ func TestMatchesEventQuery(t *testing.T) {
 	}
 	mustMatch := []string{
 		"pizza", "PIZZA-HYGGE hos", "eksempelvej", "aarhus", "bekræftet", "lars@example.com",
-		"attendee:ada", "attendee:BO", "subject:pizza location:aarhus", "all", "body:hos ada",
+		"attendee:ada", "attendee:BO", "subject:pizza location:aarhus", "all:ada", "body:hos ada",
 	}
 	for _, query := range mustMatch {
 		terms, err := parseEventQuery(query)

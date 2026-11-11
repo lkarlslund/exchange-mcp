@@ -32,7 +32,7 @@ func TestContactUpdateXMLWritesOnlyNamedFields(t *testing.T) {
 }
 
 func TestContactFieldsXMLPutsNotesInTheBodyInSchemaOrder(t *testing.T) {
-	got := contactFieldsXML(Contact{DisplayName: "Bo Example", Notes: "Acme", Email: "kim@example.com", Email2: "k@example.com", MobilePhone: "+45 1", JobTitle: "CPO", Department: "People", Surname: "Example"})
+	got := contactFieldsXML(Contact{DisplayName: "Bo Example", Notes: "Acme", Email: "bo@example.com", Email2: "b@example.com", MobilePhone: "+45 1", JobTitle: "CPO", Department: "People", Surname: "Example"})
 	if strings.Contains(got, "<t:Notes>") || !strings.HasPrefix(got, `<t:Body BodyType="Text">Acme</t:Body>`) {
 		t.Fatalf("notes are not the body: %s", got)
 	}
