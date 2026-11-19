@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 )
 
 type OutboundAttachment struct {
@@ -16,79 +15,9 @@ type OutboundAttachment struct {
 	Content     []byte
 }
 
+// SendMail sends a new plain-text message.
 func (c *Client) SendMail(ctx context.Context, to, cc []string, subject, textBody string, attachments []OutboundAttachment) (string, error) {
-	if len(to) == 0 {
-		return "", errors.New("at least one recipient is required")
-	}
-	if len(attachments) > 0 {
-		return c.sendMailWithAttachments(ctx, to, cc, subject, textBody, attachments)
-	}
-	body := `<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId>` +
-		`<t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message>` +
-		`<t:Subject>` + escape(subject) + `</t:Subject><t:Body BodyType="Text">` + escape(textBody) + `</t:Body>` +
-		mailboxesXML("ToRecipients", to) + mailboxesXML("CcRecipients", cc) +
-		`</t:Message></m:Items></m:CreateItem>`
-	var result createItemEnvelope
-	if err := c.do(ctx, "CreateItem", body, &result); err != nil {
-		return "", err
-	}
-	rm := result.Body.Response.ResponseMessages.Message
-	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
-		return "", err
-	}
-	if len(rm.Items.Messages) > 0 {
-		return rm.Items.Messages[0].ItemID.ID, nil
-	}
-	return "", nil // Exchange may omit the ID for SendAndSaveCopy.
-}
-
-func (c *Client) sendMailWithAttachments(ctx context.Context, to, cc []string, subject, textBody string, attachments []OutboundAttachment) (_ string, resultErr error) {
-	draftID, changeKey, err := c.createMailDraft(ctx, to, cc, subject, textBody)
-	if err != nil {
-		return "", err
-	}
-	sent := false
-	defer func() {
-		if sent {
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if cleanupErr := c.deleteItem(cleanupCtx, draftID, "HardDelete"); cleanupErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("discard unsent draft: %w", cleanupErr))
-		}
-	}()
-
-	draftID, changeKey, err = c.createMailAttachments(ctx, draftID, changeKey, attachments)
-	if err != nil {
-		return "", err
-	}
-	if err := c.sendDraft(ctx, draftID, changeKey); err != nil {
-		return "", err
-	}
-	sent = true
-	return "", nil
-}
-
-func (c *Client) createMailDraft(ctx context.Context, to, cc []string, subject, textBody string) (string, string, error) {
-	body := `<m:CreateItem MessageDisposition="SaveOnly"><m:SavedItemFolderId>` +
-		`<t:DistinguishedFolderId Id="drafts"/></m:SavedItemFolderId><m:Items><t:Message>` +
-		`<t:Subject>` + escape(subject) + `</t:Subject><t:Body BodyType="Text">` + escape(textBody) + `</t:Body>` +
-		mailboxesXML("ToRecipients", to) + mailboxesXML("CcRecipients", cc) +
-		`</t:Message></m:Items></m:CreateItem>`
-	var result createItemEnvelope
-	if err := c.do(ctx, "CreateItem", body, &result); err != nil {
-		return "", "", err
-	}
-	rm := result.Body.Response.ResponseMessages.Message
-	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
-		return "", "", err
-	}
-	if len(rm.Items.Messages) == 0 || rm.Items.Messages[0].ItemID.ID == "" {
-		return "", "", errors.New("exchange did not return the draft message ID")
-	}
-	itemID := rm.Items.Messages[0].ItemID
-	return itemID.ID, itemID.ChangeKey, nil
+	return c.ComposeMail(ctx, Compose{Mode: ComposeNew, To: to, CC: cc, Subject: subject, Body: textBody, Attachments: attachments})
 }
 
 func (c *Client) createMailAttachments(ctx context.Context, draftID, changeKey string, attachments []OutboundAttachment) (string, string, error) {

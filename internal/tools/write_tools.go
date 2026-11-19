@@ -53,12 +53,15 @@ type MoveInput struct {
 }
 
 type SendInput struct {
-	Account     string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the configured default account"`
-	To          []string `json:"to" jsonschema:"Email addresses of the recipients"`
-	CC          []string `json:"cc,omitempty" jsonschema:"Email addresses to copy"`
-	Subject     string   `json:"subject" jsonschema:"Message subject"`
-	Body        string   `json:"body" jsonschema:"Plain-text message body"`
-	Attachments []string `json:"attachments,omitempty" jsonschema:"Absolute local file paths to attach; the files are read directly, never through the model"`
+	Account     string   `json:"account,omitempty" jsonschema:"Configured account name; defaults to the account ref came from, else the default account"`
+	Mode        string   `json:"mode,omitempty" jsonschema:"new (default without ref), reply (default with ref: the sender only), reply_all (the sender and every other recipient), or forward"`
+	Ref         string   `json:"ref,omitempty" jsonschema:"ref of the message to reply to or forward; required by reply, reply_all, and forward"`
+	To          []string `json:"to,omitempty" jsonschema:"Recipient addresses. Required by new and forward; on a reply they are added to the recipients Exchange takes from the original"`
+	CC          []string `json:"cc,omitempty" jsonschema:"Addresses to copy; on a reply they are added to the original's"`
+	Subject     string   `json:"subject,omitempty" jsonschema:"Subject of a new message; required by new. Replies and forwards get RE: or FW: and the original subject"`
+	Body        string   `json:"body" jsonschema:"Plain-text body; on a reply or forward Exchange quotes the original below it"`
+	Attachments []string `json:"attachments,omitempty" jsonschema:"Absolute local file paths to attach; the files are read directly, never through the model. A forward keeps the original's attachments"`
+	Draft       bool     `json:"draft,omitempty" jsonschema:"Save the message in Drafts instead of sending it, so the user can review and send it themselves; the result's ref names the draft"`
 }
 
 type RespondInput struct {
@@ -81,8 +84,11 @@ type ChangeOutput struct {
 type SendOutput struct {
 	Account         string `json:"account"`
 	Success         bool   `json:"success"`
+	Mode            string `json:"mode"`
+	Sent            bool   `json:"sent"`
 	Reference       string `json:"ref,omitempty"`
 	AttachmentCount int    `json:"attachment_count,omitempty"`
+	Note            string `json:"note,omitempty"`
 }
 
 func (s *server) registerWriteTools(mcpServer *mcp.Server) {
@@ -111,7 +117,7 @@ func (s *server) registerWriteTools(mcpServer *mcp.Server) {
 	}
 	if s.mutable.Mailbox {
 		mcp.AddTool(mcpServer, newTool[SendInput]("exchange_send",
-			"Send a plain-text email, optionally with local files attached by absolute path. A copy is saved in Sent Items."+mutationWarning,
+			"Send plain-text mail: a new message, or with ref a reply, reply_all, or forward of an existing message. Exchange builds a reply or forward from the original, so it stays in the same conversation thread, quotes the original, and takes its RE:/FW: subject and its recipients from it; use this instead of a new message whenever answering mail. Local files attach by absolute path. A copy is saved in Sent Items. draft saves the message in Drafts instead of sending it."+mutationWarning,
 			false), func(ctx context.Context, _ *mcp.CallToolRequest, in SendInput) (*mcp.CallToolResult, any, error) {
 			return wrap(s.send(ctx, in))
 		})
@@ -532,24 +538,67 @@ func (s *server) move(ctx context.Context, in MoveInput) (any, error) {
 }
 
 func (s *server) send(ctx context.Context, in SendInput) (SendOutput, error) {
-	if len(in.To) == 0 || strings.TrimSpace(in.Subject) == "" || strings.TrimSpace(in.Body) == "" {
-		return SendOutput{}, errors.New("send requires to, subject, and body")
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		mode = ews.ComposeNew
+		if strings.TrimSpace(in.Ref) != "" {
+			mode = ews.ComposeReply
+		}
 	}
-	client, account, err := clientFor(s.clients, s.defaultAccount, in.Account)
-	if err != nil {
-		return SendOutput{}, err
+	if strings.TrimSpace(in.Body) == "" && mode != ews.ComposeForward {
+		return SendOutput{}, errors.New("body is required")
+	}
+	compose := ews.Compose{Mode: mode, To: in.To, CC: in.CC, Subject: in.Subject, Body: in.Body, Draft: in.Draft}
+	var client *ews.Client
+	var account string
+	switch mode {
+	case ews.ComposeNew:
+		if in.Ref != "" {
+			return SendOutput{}, errors.New("ref is only used by reply, reply_all, and forward; a new message has none")
+		}
+		if len(in.To) == 0 || strings.TrimSpace(in.Subject) == "" {
+			return SendOutput{}, errors.New("a new message requires to and subject")
+		}
+		var err error
+		if client, account, err = clientFor(s.clients, s.defaultAccount, in.Account); err != nil {
+			return SendOutput{}, err
+		}
+	case ews.ComposeReply, ews.ComposeReplyAll, ews.ComposeForward:
+		if strings.TrimSpace(in.Ref) == "" {
+			return SendOutput{}, fmt.Errorf("%s requires ref, the message it answers", mode)
+		}
+		if in.Subject != "" {
+			return SendOutput{}, fmt.Errorf("subject is not used by %s, which takes RE: or FW: and the original subject; leave it out", mode)
+		}
+		if mode == ews.ComposeForward && len(in.To) == 0 {
+			return SendOutput{}, errors.New("forward requires to")
+		}
+		t, err := s.resolveTarget(in.Account, in.Ref, "")
+		if err != nil {
+			return SendOutput{}, err
+		}
+		if t.typ != typeMail {
+			return SendOutput{}, fmt.Errorf("ref %q is a %s; %s answers a message", in.Ref, t.typ, mode)
+		}
+		client, account, compose.ReferenceID = t.client, t.account, t.id
+	default:
+		return SendOutput{}, errors.New("mode must be new, reply, reply_all, or forward")
 	}
 	attachments, err := readMailAttachments(in.Attachments)
 	if err != nil {
 		return SendOutput{}, err
 	}
-	id, err := client.SendMail(ctx, in.To, in.CC, in.Subject, in.Body, attachments)
+	compose.Attachments = attachments
+	id, err := client.ComposeMail(ctx, compose)
 	if err != nil {
 		return SendOutput{}, err
 	}
-	out := SendOutput{Account: account, Success: true, AttachmentCount: len(attachments)}
+	out := SendOutput{Account: account, Success: true, Mode: mode, Sent: !in.Draft, AttachmentCount: len(attachments)}
 	if id != "" {
 		out.Reference = s.references.rememberObject("message", account, id)
+	}
+	if in.Draft {
+		out.Note = "saved in Drafts, not sent; the user can review and send it, or exchange_delete removes it"
 	}
 	return out, nil
 }

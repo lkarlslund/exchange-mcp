@@ -356,3 +356,24 @@ func TestSearchPageTokensAreOpaqueAndAccountBound(t *testing.T) {
 		t.Fatal("cross-account page token unexpectedly resolved")
 	}
 }
+
+func TestSendRefusesInconsistentModes(t *testing.T) {
+	s := testServer(&ews.Client{}, MutableScopes{Mailbox: true})
+	event := s.references.rememberObject("event", "work", "event-id")
+	for name, in := range map[string]SendInput{
+		"new without to":         {Subject: "x", Body: "b"},
+		"new without subject":    {To: []string{"a@example.com"}, Body: "b"},
+		"new with ref":           {Mode: "new", Ref: "msg_x", To: []string{"a@example.com"}, Subject: "x", Body: "b"},
+		"reply without ref":      {Mode: "reply", Body: "b"},
+		"reply with subject":     {Ref: "AAMkRaw=", Subject: "RE: x", Body: "b"},
+		"reply without body":     {Ref: "AAMkRaw="},
+		"forward without to":     {Mode: "forward", Ref: "AAMkRaw="},
+		"reply to an event":      {Ref: event, Body: "b"},
+		"reply with expired ref": {Ref: "msg_expired", Body: "b"},
+		"unknown mode":           {Mode: "bounce", Ref: "AAMkRaw=", Body: "b"},
+	} {
+		if _, err := s.send(context.Background(), in); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
