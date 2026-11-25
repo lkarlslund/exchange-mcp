@@ -3,6 +3,7 @@ package ews
 import (
 	"context"
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,11 +11,21 @@ import (
 
 const MaxMailAttachmentBytes = 25 << 20
 
+// Attachment kinds. A file attachment holds bytes; an item attachment holds
+// a whole Exchange item, such as a forwarded email, which is downloaded as
+// its MIME content (an .eml, or an .ics or .vcf for events and contacts).
+const (
+	AttachmentFile = "file"
+	AttachmentItem = "item"
+)
+
 type Attachment struct {
 	ID          string `json:"id"`
+	Kind        string `json:"kind"`
 	Name        string `json:"name"`
 	ContentType string `json:"content_type,omitempty"`
 	Size        int    `json:"size,omitempty"`
+	IsInline    bool   `json:"is_inline,omitempty"`
 	Content     []byte `json:"-"`
 }
 
@@ -36,10 +47,13 @@ func (c *Client) ListAttachments(ctx context.Context, messageID string) ([]Attac
 	if len(rm.Items.Messages) == 0 {
 		return nil, nil
 	}
-	files := rm.Items.Messages[0].Attachments.Files
-	out := make([]Attachment, 0, len(files))
-	for _, file := range files {
+	attachments := rm.Items.Messages[0].Attachments
+	out := make([]Attachment, 0, len(attachments.Files)+len(attachments.Items))
+	for _, file := range attachments.Files {
 		out = append(out, file.attachment())
+	}
+	for _, item := range attachments.Items {
+		out = append(out, item.attachment())
 	}
 	return out, nil
 }
@@ -48,7 +62,9 @@ func (c *Client) GetAttachment(ctx context.Context, attachmentID string) (Attach
 	if strings.TrimSpace(attachmentID) == "" {
 		return Attachment{}, errors.New("attachment ID is required")
 	}
-	body := `<m:GetAttachment><m:AttachmentShape/><m:AttachmentIds><t:AttachmentId Id="` +
+	// IncludeMimeContent only affects item attachments, which then carry
+	// the attached item as MIME.
+	body := `<m:GetAttachment><m:AttachmentShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:AttachmentShape><m:AttachmentIds><t:AttachmentId Id="` +
 		escape(attachmentID) + `"/></m:AttachmentIds></m:GetAttachment>`
 	var result getAttachmentEnvelope
 	// Base64 and the SOAP envelope add roughly one third to the binary size.
@@ -59,18 +75,28 @@ func (c *Client) GetAttachment(ctx context.Context, attachmentID string) (Attach
 	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
 		return Attachment{}, err
 	}
-	if len(rm.Attachments.Files) == 0 {
-		return Attachment{}, errors.New("file attachment not found")
+	var attachment Attachment
+	var encoded string
+	switch {
+	case len(rm.Attachments.Files) > 0:
+		file := rm.Attachments.Files[0]
+		attachment, encoded = file.attachment(), file.ContentBase64
+	case len(rm.Attachments.Items) > 0:
+		item := rm.Attachments.Items[0]
+		attachment = item.attachment()
+		if _, encoded = item.item(); encoded == "" {
+			return Attachment{}, fmt.Errorf("exchange returned no MIME content for attached item %q", item.Name)
+		}
+	default:
+		return Attachment{}, errors.New("attachment not found")
 	}
-	file := rm.Attachments.Files[0]
-	content, err := base64.StdEncoding.DecodeString(strings.TrimSpace(file.ContentBase64))
+	content, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(encoded), ""))
 	if err != nil {
-		return Attachment{}, fmt.Errorf("decode attachment %q: %w", file.Name, err)
+		return Attachment{}, fmt.Errorf("decode attachment %q: %w", attachment.Name, err)
 	}
 	if len(content) > MaxMailAttachmentBytes {
-		return Attachment{}, fmt.Errorf("attachment %q exceeds %d MiB", file.Name, MaxMailAttachmentBytes>>20)
+		return Attachment{}, fmt.Errorf("attachment %q exceeds %d MiB", attachment.Name, MaxMailAttachmentBytes>>20)
 	}
-	attachment := file.attachment()
 	attachment.Content = content
 	return attachment, nil
 }
@@ -84,10 +110,61 @@ type attachmentFileXML struct {
 	Size           int    `xml:"Size"`
 	ContentBase64  string `xml:"Content"`
 	IsContactPhoto bool   `xml:"IsContactPhoto"`
+	IsInline       bool   `xml:"IsInline"`
 }
 
 func (f attachmentFileXML) attachment() Attachment {
-	return Attachment{ID: f.AttachmentID.ID, Name: f.Name, ContentType: f.ContentType, Size: f.Size}
+	return Attachment{ID: f.AttachmentID.ID, Kind: AttachmentFile, Name: f.Name, ContentType: f.ContentType, Size: f.Size, IsInline: f.IsInline}
+}
+
+type attachmentItemXML struct {
+	AttachmentID struct {
+		ID string `xml:"Id,attr"`
+	} `xml:"AttachmentId"`
+	Name     string `xml:"Name"`
+	Size     int    `xml:"Size"`
+	IsInline bool   `xml:"IsInline"`
+	// Other collects the remaining elements; in a GetAttachment response one
+	// of them is the attached Message, CalendarItem, Contact, and so on,
+	// with its MimeContent.
+	Other []struct {
+		XMLName     xml.Name
+		MimeContent string `xml:"MimeContent"`
+	} `xml:",any"`
+}
+
+// itemFormats gives the file extension and content type of an attached
+// item's MIME content by its element name; anything else is a message.
+var itemFormats = map[string][2]string{
+	"CalendarItem": {".ics", "text/calendar"},
+	"Contact":      {".vcf", "text/vcard"},
+}
+
+func (i attachmentItemXML) attachment() Attachment {
+	format := [2]string{".eml", "message/rfc822"}
+	if element, _ := i.item(); element != "" {
+		if known, ok := itemFormats[element]; ok {
+			format = known
+		}
+	}
+	name := strings.TrimSpace(i.Name)
+	if name == "" {
+		name = "attached item"
+	}
+	if !strings.HasSuffix(strings.ToLower(name), format[0]) {
+		name += format[0]
+	}
+	return Attachment{ID: i.AttachmentID.ID, Kind: AttachmentItem, Name: name, ContentType: format[1], Size: i.Size, IsInline: i.IsInline}
+}
+
+// item returns the element name and MIME content of the attached item.
+func (i attachmentItemXML) item() (string, string) {
+	for _, element := range i.Other {
+		if strings.TrimSpace(element.MimeContent) != "" {
+			return element.XMLName.Local, element.MimeContent
+		}
+	}
+	return "", ""
 }
 
 type attachmentListEnvelope struct {
@@ -102,6 +179,7 @@ type attachmentListEnvelope struct {
 						Messages []struct {
 							Attachments struct {
 								Files []attachmentFileXML `xml:"FileAttachment"`
+								Items []attachmentItemXML `xml:"ItemAttachment"`
 							} `xml:"Attachments"`
 						} `xml:"Message"`
 					} `xml:"Items"`
@@ -121,6 +199,7 @@ type getAttachmentEnvelope struct {
 					ResponseCode  string `xml:"ResponseCode"`
 					Attachments   struct {
 						Files []attachmentFileXML `xml:"FileAttachment"`
+						Items []attachmentItemXML `xml:"ItemAttachment"`
 					} `xml:"Attachments"`
 				} `xml:"GetAttachmentResponseMessage"`
 			} `xml:"ResponseMessages"`

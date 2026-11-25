@@ -371,6 +371,8 @@ func TestSendRefusesInconsistentModes(t *testing.T) {
 		"reply to an event":      {Ref: event, Body: "b"},
 		"reply with expired ref": {Ref: "msg_expired", Body: "b"},
 		"unknown mode":           {Mode: "bounce", Ref: "AAMkRaw=", Body: "b"},
+		"scaling without files":  {To: []string{"a@example.com"}, Subject: "x", Body: "b", ScaleImages: true},
+		"image size too small":   {To: []string{"a@example.com"}, Subject: "x", Body: "b", Attachments: []string{"/tmp/a.jpg"}, MaxImagePx: 50},
 	} {
 		if _, err := s.send(context.Background(), in); err == nil {
 			t.Errorf("%s was accepted", name)

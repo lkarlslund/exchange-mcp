@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"example.com/exchange-mcp/internal/ews"
+	"example.com/exchange-mcp/internal/imagescale"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -62,6 +63,8 @@ type SendInput struct {
 	Body        string   `json:"body" jsonschema:"Plain-text body; on a reply or forward Exchange quotes the original below it"`
 	Attachments []string `json:"attachments,omitempty" jsonschema:"Absolute local file paths to attach; the files are read directly, never through the model. A forward keeps the original's attachments"`
 	Draft       bool     `json:"draft,omitempty" jsonschema:"Save the message in Drafts instead of sending it, so the user can review and send it themselves; the result's ref names the draft"`
+	ScaleImages bool     `json:"scale_images,omitempty" jsonschema:"Shrink JPEG, PNG, and WebP attachments so their longest side fits max_image_px before sending, applying the photo's rotation. JPEG and WebP are sent as JPEG and PNG stays PNG; other files, HEIC included, are sent unchanged"`
+	MaxImagePx  int      `json:"max_image_px,omitempty" jsonschema:"Longest side in pixels for scale_images, from 200 to 8000; defaults to 1600. Setting it also turns scale_images on"`
 }
 
 type RespondInput struct {
@@ -82,13 +85,14 @@ type ChangeOutput struct {
 }
 
 type SendOutput struct {
-	Account         string `json:"account"`
-	Success         bool   `json:"success"`
-	Mode            string `json:"mode"`
-	Sent            bool   `json:"sent"`
-	Reference       string `json:"ref,omitempty"`
-	AttachmentCount int    `json:"attachment_count,omitempty"`
-	Note            string `json:"note,omitempty"`
+	Account         string         `json:"account"`
+	Success         bool           `json:"success"`
+	Mode            string         `json:"mode"`
+	Sent            bool           `json:"sent"`
+	Reference       string         `json:"ref,omitempty"`
+	AttachmentCount int            `json:"attachment_count,omitempty"`
+	Images          []ImageScaling `json:"images,omitempty"`
+	Note            string         `json:"note,omitempty"`
 }
 
 func (s *server) registerWriteTools(mcpServer *mcp.Server) {
@@ -117,7 +121,7 @@ func (s *server) registerWriteTools(mcpServer *mcp.Server) {
 	}
 	if s.mutable.Mailbox {
 		mcp.AddTool(mcpServer, newTool[SendInput]("exchange_send",
-			"Send plain-text mail: a new message, or with ref a reply, reply_all, or forward of an existing message. Exchange builds a reply or forward from the original, so it stays in the same conversation thread, quotes the original, and takes its RE:/FW: subject and its recipients from it; use this instead of a new message whenever answering mail. Local files attach by absolute path. A copy is saved in Sent Items. draft saves the message in Drafts instead of sending it."+mutationWarning,
+			"Send plain-text mail: a new message, or with ref a reply, reply_all, or forward of an existing message. Exchange builds a reply or forward from the original, so it stays in the same conversation thread, quotes the original, and takes its RE:/FW: subject and its recipients from it; use this instead of a new message whenever answering mail. Local files attach by absolute path, and scale_images shrinks photos before they are attached. A copy is saved in Sent Items. draft saves the message in Drafts instead of sending it."+mutationWarning,
 			false), func(ctx context.Context, _ *mcp.CallToolRequest, in SendInput) (*mcp.CallToolResult, any, error) {
 			return wrap(s.send(ctx, in))
 		})
@@ -584,7 +588,20 @@ func (s *server) send(ctx context.Context, in SendInput) (SendOutput, error) {
 	default:
 		return SendOutput{}, errors.New("mode must be new, reply, reply_all, or forward")
 	}
-	attachments, err := readMailAttachments(in.Attachments)
+	maxImageSide := 0
+	if in.ScaleImages || in.MaxImagePx != 0 {
+		if len(in.Attachments) == 0 {
+			return SendOutput{}, errors.New("scale_images and max_image_px are only used with attachments; leave them out")
+		}
+		maxImageSide = imagescale.DefaultMaxSide
+		if in.MaxImagePx != 0 {
+			if in.MaxImagePx < imagescale.MinMaxSide || in.MaxImagePx > imagescale.MaxMaxSide {
+				return SendOutput{}, fmt.Errorf("max_image_px must be from %d to %d", imagescale.MinMaxSide, imagescale.MaxMaxSide)
+			}
+			maxImageSide = in.MaxImagePx
+		}
+	}
+	attachments, scaling, err := readMailAttachments(in.Attachments, maxImageSide)
 	if err != nil {
 		return SendOutput{}, err
 	}
@@ -593,7 +610,7 @@ func (s *server) send(ctx context.Context, in SendInput) (SendOutput, error) {
 	if err != nil {
 		return SendOutput{}, err
 	}
-	out := SendOutput{Account: account, Success: true, Mode: mode, Sent: !in.Draft, AttachmentCount: len(attachments)}
+	out := SendOutput{Account: account, Success: true, Mode: mode, Sent: !in.Draft, AttachmentCount: len(attachments), Images: scaling}
 	if id != "" {
 		out.Reference = s.references.rememberObject("message", account, id)
 	}

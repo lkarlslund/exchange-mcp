@@ -61,6 +61,10 @@ type AttachmentSummary struct {
 	Name        string `json:"name"`
 	ContentType string `json:"content_type,omitempty"`
 	Size        int    `json:"size,omitempty"`
+	// Kind is file, or item for an attached email, event, or contact,
+	// which downloads as an .eml, .ics, or .vcf file.
+	Kind     string `json:"kind,omitempty"`
+	IsInline bool   `json:"is_inline,omitempty"`
 }
 
 type DownloadedAttachment struct {

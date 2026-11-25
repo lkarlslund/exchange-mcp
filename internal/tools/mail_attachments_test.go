@@ -1,8 +1,11 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -69,7 +72,7 @@ func TestReadMailAttachmentsReadsMultipleAbsolutePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := readMailAttachments([]string{first, second})
+	got, _, err := readMailAttachments([]string{first, second}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +85,7 @@ func TestReadMailAttachmentsReadsMultipleAbsolutePaths(t *testing.T) {
 }
 
 func TestReadMailAttachmentsRejectsRelativeAndOversizedFiles(t *testing.T) {
-	if _, err := readMailAttachments([]string{"invoice.pdf"}); err == nil || !strings.Contains(err.Error(), "absolute") {
+	if _, _, err := readMailAttachments([]string{"invoice.pdf"}, 0); err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("relative path error = %v", err)
 	}
 
@@ -97,7 +100,7 @@ func TestReadMailAttachmentsRejectsRelativeAndOversizedFiles(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readMailAttachments([]string{path}); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	if _, _, err := readMailAttachments([]string{path}, 0); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversized path error = %v", err)
 	}
 }
@@ -133,5 +136,43 @@ func TestAttachmentReferencesAreCompactAndResolvable(t *testing.T) {
 	resolved, err := references.resolveObject("attachment", "work", got[0].Reference)
 	if err != nil || resolved != "ews-attachment-id" {
 		t.Fatalf("resolveObject() = %q, %v", resolved, err)
+	}
+}
+
+func TestReadMailAttachmentsScalesImagesOnlyWhenAsked(t *testing.T) {
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "photo.jpg")
+	img := image.NewRGBA(image.Rect(0, 0, 3000, 2000))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 7)
+	}
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(dir, "notes.txt")
+	for path, content := range map[string][]byte{photo: encoded.Bytes(), notes: []byte("hello")} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	unchanged, report, err := readMailAttachments([]string{photo, notes}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report != nil || !bytes.Equal(unchanged[0].Content, encoded.Bytes()) {
+		t.Fatalf("photo changed without scaling: report %+v", report)
+	}
+
+	scaled, report, err := readMailAttachments([]string{photo, notes}, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report) != 1 || !report[0].Scaled || report[0].Name != "photo.jpg" || report[0].OriginalSize != "3000x2000" || report[0].Size != "600x400" || report[0].Bytes >= report[0].OriginalBytes {
+		t.Fatalf("report = %+v", report)
+	}
+	if scaled[0].Name != "photo.jpg" || len(scaled[0].Content) != report[0].Bytes || string(scaled[1].Content) != "hello" {
+		t.Fatalf("attachments = %s %d bytes, %s %q", scaled[0].Name, len(scaled[0].Content), scaled[1].Name, scaled[1].Content)
 	}
 }

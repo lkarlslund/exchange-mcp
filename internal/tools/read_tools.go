@@ -56,7 +56,7 @@ func (s *server) registerReadTools(mcpServer *mcp.Server) {
 		return s.get(ctx, in)
 	})
 	mcp.AddTool(mcpServer, newTool[DownloadInput]("exchange_download",
-		"Save message attachments into an absolute local directory, either every attachment of the message ref or only the given attachment_refs. File contents never pass through the model.",
+		"Save message attachments into an absolute local directory, either every attachment of the message ref or only the given attachment_refs. An attached email is saved as an .eml file, an attached event as .ics, and an attached contact as .vcf. File contents never pass through the model.",
 		true), func(ctx context.Context, _ *mcp.CallToolRequest, in DownloadInput) (*mcp.CallToolResult, any, error) {
 		out, err := s.download(ctx, in)
 		if err != nil {

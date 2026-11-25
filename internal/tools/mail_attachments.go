@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"example.com/exchange-mcp/internal/ews"
+	"example.com/exchange-mcp/internal/imagescale"
 )
 
 const (
@@ -39,6 +40,8 @@ func summarizeAttachments(references *referenceStore, account string, attachment
 			Name:        attachment.Name,
 			ContentType: attachment.ContentType,
 			Size:        attachment.Size,
+			Kind:        attachment.Kind,
+			IsInline:    attachment.IsInline,
 		})
 	}
 	return out
@@ -132,6 +135,8 @@ func saveAttachments(destination string, attachments []resolvedAttachment) ([]Do
 				Name:        attachment.File.Name,
 				ContentType: attachment.File.ContentType,
 				Size:        len(attachment.File.Content),
+				Kind:        attachment.File.Kind,
+				IsInline:    attachment.File.IsInline,
 			},
 			Path: path,
 		})
@@ -182,51 +187,90 @@ func safeAttachmentName(name string) string {
 	return name
 }
 
-func readMailAttachments(paths []string) ([]ews.OutboundAttachment, error) {
+// ImageScaling reports what scaling did with one image attachment.
+type ImageScaling struct {
+	Name          string `json:"name"`
+	Scaled        bool   `json:"scaled"`
+	OriginalSize  string `json:"original_size,omitempty"`
+	OriginalBytes int    `json:"original_bytes"`
+	Size          string `json:"size,omitempty"`
+	Bytes         int    `json:"bytes"`
+	Note          string `json:"note,omitempty"`
+}
+
+// readMailAttachments reads the files to attach. With maxImageSide above
+// zero, photos are scaled down first and the returned report says what
+// happened to each image.
+func readMailAttachments(paths []string, maxImageSide int) ([]ews.OutboundAttachment, []ImageScaling, error) {
 	if len(paths) > maximumMailAttachments {
-		return nil, fmt.Errorf("send contains %d attachments; maximum is %d", len(paths), maximumMailAttachments)
+		return nil, nil, fmt.Errorf("send contains %d attachments; maximum is %d", len(paths), maximumMailAttachments)
 	}
 	out := make([]ews.OutboundAttachment, 0, len(paths))
+	var scaling []ImageScaling
 	total := 0
 	for _, path := range paths {
 		path = strings.TrimSpace(path)
 		if !filepath.IsAbs(path) {
-			return nil, fmt.Errorf("mail attachment path %q must be absolute", path)
+			return nil, nil, fmt.Errorf("mail attachment path %q must be absolute", path)
 		}
 		file, err := os.Open(path)
 		if err != nil {
-			return nil, fmt.Errorf("open mail attachment %q: %w", path, err)
+			return nil, nil, fmt.Errorf("open mail attachment %q: %w", path, err)
 		}
 		info, err := file.Stat()
 		if err != nil {
 			_ = file.Close()
-			return nil, fmt.Errorf("stat mail attachment %q: %w", path, err)
+			return nil, nil, fmt.Errorf("stat mail attachment %q: %w", path, err)
 		}
 		if !info.Mode().IsRegular() {
 			_ = file.Close()
-			return nil, fmt.Errorf("mail attachment %q is not a regular file", path)
+			return nil, nil, fmt.Errorf("mail attachment %q is not a regular file", path)
 		}
 		if info.Size() > ews.MaxMailAttachmentBytes {
 			_ = file.Close()
-			return nil, fmt.Errorf("mail attachment %q exceeds %d MiB", path, ews.MaxMailAttachmentBytes>>20)
+			return nil, nil, fmt.Errorf("mail attachment %q exceeds %d MiB", path, ews.MaxMailAttachmentBytes>>20)
 		}
 		content, readErr := io.ReadAll(io.LimitReader(file, ews.MaxMailAttachmentBytes+1))
 		closeErr := file.Close()
 		if err := errors.Join(readErr, closeErr); err != nil {
-			return nil, fmt.Errorf("read mail attachment %q: %w", path, err)
+			return nil, nil, fmt.Errorf("read mail attachment %q: %w", path, err)
 		}
 		if len(content) > ews.MaxMailAttachmentBytes {
-			return nil, fmt.Errorf("mail attachment %q exceeds %d MiB", path, ews.MaxMailAttachmentBytes>>20)
+			return nil, nil, fmt.Errorf("mail attachment %q exceeds %d MiB", path, ews.MaxMailAttachmentBytes>>20)
 		}
-		total += len(content)
-		if total > maximumMailAttachmentTotal {
-			return nil, fmt.Errorf("mail attachments exceed %d MiB in total", maximumMailAttachmentTotal>>20)
-		}
+		name := filepath.Base(path)
 		contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
 		if contentType == "" {
 			contentType = http.DetectContentType(content)
 		}
-		out = append(out, ews.OutboundAttachment{Name: filepath.Base(path), ContentType: contentType, Content: content})
+		if maxImageSide > 0 && looksLikeImage(name, contentType) {
+			result := imagescale.Shrink(name, contentType, content, maxImageSide)
+			report := ImageScaling{Name: name, Scaled: result.Scaled, OriginalBytes: result.OriginalBytes, Bytes: len(result.Content), Note: result.Reason}
+			if result.OriginalWidth > 0 {
+				report.OriginalSize = fmt.Sprintf("%dx%d", result.OriginalWidth, result.OriginalHeight)
+				report.Size = fmt.Sprintf("%dx%d", result.Width, result.Height)
+			}
+			if result.Name != name {
+				report.Note = "sent as " + result.Name
+			}
+			scaling = append(scaling, report)
+			name, contentType, content = result.Name, result.ContentType, result.Content
+		}
+		total += len(content)
+		if total > maximumMailAttachmentTotal {
+			return nil, nil, fmt.Errorf("mail attachments exceed %d MiB in total", maximumMailAttachmentTotal>>20)
+		}
+		out = append(out, ews.OutboundAttachment{Name: name, ContentType: contentType, Content: content})
 	}
-	return out, nil
+	return out, scaling, nil
+}
+
+// looksLikeImage reports whether a file should be reported on when scaling
+// images, including formats such as HEIC that are sent unchanged.
+func looksLikeImage(name, contentType string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".heic", ".heif", ".avif", ".webp":
+		return true
+	}
+	return strings.HasPrefix(contentType, "image/")
 }
