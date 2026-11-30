@@ -33,29 +33,44 @@ func (c *Client) ListAttachments(ctx context.Context, messageID string) ([]Attac
 	if strings.TrimSpace(messageID) == "" {
 		return nil, errors.New("message ID is required")
 	}
-	body := `<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>` +
-		`<t:FieldURI FieldURI="item:Attachments"/></t:AdditionalProperties></m:ItemShape>` +
+	shape := `<t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Attachments"/>` +
+		`<t:FieldURI FieldURI="item:HasAttachments"/></t:AdditionalProperties>`
+	attachments, listed, err := c.listAttachments(ctx, messageID, shape)
+	if err != nil || listed {
+		return attachments, err
+	}
+	// Some EWS servers ignore AdditionalProperties and answer with the
+	// default shape, which leaves the attachments out; all properties
+	// include them.
+	attachments, _, err = c.listAttachments(ctx, messageID, `<t:BaseShape>AllProperties</t:BaseShape>`)
+	return attachments, err
+}
+
+// listAttachments reports the attachments and whether the response listed
+// them, which it did unless the item has attachments and none came back.
+func (c *Client) listAttachments(ctx context.Context, messageID, shape string) ([]Attachment, bool, error) {
+	body := `<m:GetItem><m:ItemShape>` + shape + `</m:ItemShape>` +
 		`<m:ItemIds><t:ItemId Id="` + escape(messageID) + `"/></m:ItemIds></m:GetItem>`
 	var result attachmentListEnvelope
-	if err := c.do(ctx, "GetItem", body, &result); err != nil {
-		return nil, err
+	if err := c.doWithLimit(ctx, "GetItem", body, &result, (MaxMailAttachmentBytes*4/3)+(4<<20)); err != nil {
+		return nil, false, err
 	}
 	rm := result.Body.Response.ResponseMessages.Message
 	if err := responseError(rm.ResponseClass, rm.ResponseCode, rm.MessageText); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(rm.Items.Messages) == 0 {
-		return nil, nil
+		return nil, true, nil
 	}
-	attachments := rm.Items.Messages[0].Attachments
-	out := make([]Attachment, 0, len(attachments.Files)+len(attachments.Items))
-	for _, file := range attachments.Files {
+	item := rm.Items.Messages[0]
+	out := make([]Attachment, 0, len(item.Attachments.Files)+len(item.Attachments.Items))
+	for _, file := range item.Attachments.Files {
 		out = append(out, file.attachment())
 	}
-	for _, item := range attachments.Items {
-		out = append(out, item.attachment())
+	for _, attached := range item.Attachments.Items {
+		out = append(out, attached.attachment())
 	}
-	return out, nil
+	return out, len(out) > 0 || !item.HasAttachments, nil
 }
 
 func (c *Client) GetAttachment(ctx context.Context, attachmentID string) (Attachment, error) {
@@ -176,12 +191,15 @@ type attachmentListEnvelope struct {
 					MessageText   string `xml:"MessageText"`
 					ResponseCode  string `xml:"ResponseCode"`
 					Items         struct {
+						// Any element: meeting messages and calendar items
+						// have attachments too.
 						Messages []struct {
-							Attachments struct {
+							HasAttachments bool `xml:"HasAttachments"`
+							Attachments    struct {
 								Files []attachmentFileXML `xml:"FileAttachment"`
 								Items []attachmentItemXML `xml:"ItemAttachment"`
 							} `xml:"Attachments"`
-						} `xml:"Message"`
+						} `xml:",any"`
 					} `xml:"Items"`
 				} `xml:"GetItemResponseMessage"`
 			} `xml:"ResponseMessages"`

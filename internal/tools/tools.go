@@ -61,6 +61,8 @@ type MeetingSummary struct {
 	EndLocal   string `json:"end_local,omitempty"`
 	Location   string `json:"location,omitempty"`
 	IsAllDay   bool   `json:"is_all_day,omitempty"`
+	Recurrence string `json:"recurrence,omitempty" jsonschema:"iCalendar RRULE of a recurring meeting read from calendar data"`
+	Source     string `json:"source,omitempty" jsonschema:"icalendar when read from the invitation's calendar data, because the server stores it as plain mail with no calendar entry"`
 	// EventRef names the calendar entry; exchange_get only.
 	EventRef string `json:"event_ref,omitempty"`
 }
@@ -328,7 +330,8 @@ func summarizeMessage(references *referenceStore, account string, message ews.Me
 		Preview: truncateRunes(strings.TrimSpace(message.Preview), 160), IsRead: message.IsRead, HasAttach: message.HasAttach, DeletedIn: deletedIn,
 	}
 	if m := message.Meeting; m != nil {
-		summary.Meeting = &MeetingSummary{Kind: m.Kind, Response: m.Response, Start: m.Start, End: m.End, Location: m.Location, IsAllDay: m.IsAllDay}
+		summary.Meeting = &MeetingSummary{Kind: m.Kind, Response: m.Response, Start: m.Start, End: m.End, Location: m.Location, IsAllDay: m.IsAllDay,
+			Recurrence: m.Recurrence, Source: m.Source}
 		if m.EventID != "" {
 			summary.Meeting.EventRef = references.rememberObject("event", account, m.EventID)
 		}

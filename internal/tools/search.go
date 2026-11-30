@@ -45,6 +45,7 @@ type SearchOutput struct {
 	Folders       []MailFolderSummary `json:"folders,omitempty"`
 	Calendars     []CalendarSummary   `json:"calendars,omitempty"`
 	Scanned       int                 `json:"scanned,omitempty"`
+	Notes         []string            `json:"notes,omitempty"`
 	MoreItems     bool                `json:"more_items"`
 	NextPageToken string              `json:"next_page_token,omitempty"`
 }
@@ -59,8 +60,8 @@ const (
 
 // deletedPhases are the folders deleted items pass through, in order.
 var deletedPhases = []searchPhase{
-	{Folder: "deleteditems", DeletedIn: deletedItems},
-	{Folder: "recoverableitemsdeletions", DeletedIn: recoverableItems},
+	{Folder: "deleteditems", DeletedIn: deletedItems, Optional: true},
+	{Folder: "recoverableitemsdeletions", DeletedIn: recoverableItems, Optional: true},
 }
 
 // searchFields says which types each optional search field applies to.
@@ -155,6 +156,7 @@ func (s *server) newSearchPage(ctx context.Context, in SearchInput, location *ti
 	if err != nil {
 		return searchPageState{}, err
 	}
+	defaulted := false
 	switch typ {
 	case typeMail:
 		page.Limit = clampLimit(in.Limit, 10, 25)
@@ -185,7 +187,7 @@ func (s *server) newSearchPage(ctx context.Context, in SearchInput, location *ti
 		}
 		page.Start, page.End = formatBound(start), formatBound(end)
 		if folder == "" {
-			folder = "calendar"
+			folder, defaulted = "calendar", true
 		}
 	case typeContact:
 		page.Limit = clampLimit(in.Limit, 50, 200)
@@ -201,7 +203,7 @@ func (s *server) newSearchPage(ctx context.Context, in SearchInput, location *ti
 		return page, nil
 	}
 	if deleted != "yes" {
-		page.Phases = append(page.Phases, searchPhase{Folder: folder})
+		page.Phases = append(page.Phases, searchPhase{Folder: folder, Optional: defaulted})
 	}
 	if deleted != "no" {
 		page.Phases = append(page.Phases, deletedPhases...)
@@ -230,7 +232,11 @@ func (s *server) searchPhases(ctx context.Context, client *ews.Client, page *sea
 			exhausted, err = s.scanFolder(ctx, client, page, phase, want, out, timezone, location)
 		}
 		if err != nil {
-			return err
+			if !phase.Optional || !ews.IsFolderNotFound(err) {
+				return err
+			}
+			out.Notes = append(out.Notes, missingFolderNote(phase))
+			exhausted = true
 		}
 		if !exhausted {
 			out.MoreItems = true
@@ -239,6 +245,16 @@ func (s *server) searchPhases(ctx context.Context, client *ews.Client, page *sea
 		page.Phases, page.Offset, page.ResumeAt, page.Seen = page.Phases[1:], 0, "", nil
 	}
 	return nil
+}
+
+func missingFolderNote(phase searchPhase) string {
+	switch phase.DeletedIn {
+	case deletedItems:
+		return "this mailbox has no Deleted Items folder, so it was skipped"
+	case recoverableItems:
+		return "this mailbox's server offers no Recoverable Items folder, so items deleted from Deleted Items were not searched"
+	}
+	return "this mailbox has no " + phase.Folder + " folder, so it was skipped"
 }
 
 func (s *server) searchLiveEvents(ctx context.Context, client *ews.Client, page *searchPageState, phase searchPhase, want int, out *SearchOutput, timezone string, location *time.Location) (bool, error) {

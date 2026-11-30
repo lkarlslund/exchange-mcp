@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -49,6 +50,8 @@ type Message struct {
 	HasAttach bool   `json:"has_attachments"`
 	// Meeting is set on meeting invitations, responses, and cancellations.
 	Meeting *Meeting `json:"meeting,omitempty"`
+	// Size is the item's size in bytes, when Exchange reports it.
+	Size int `json:"-"`
 }
 
 // Meeting kinds, read from a message's item class.
@@ -68,6 +71,12 @@ type Meeting struct {
 	End      string `json:"end,omitempty"`
 	Location string `json:"location,omitempty"`
 	IsAllDay bool   `json:"is_all_day,omitempty"`
+	// Recurrence is the iCalendar RRULE of a recurring meeting read from
+	// calendar data.
+	Recurrence string `json:"recurrence,omitempty"`
+	// Source is MeetingSourceICalendar when the meeting was read from the
+	// message's calendar data; empty means Exchange's meeting properties.
+	Source string `json:"source,omitempty"`
 	// EventID is the calendar item the message belongs to, when Exchange
 	// knows it.
 	EventID string `json:"-"`
@@ -156,7 +165,7 @@ func (c *Client) GetMessage(ctx context.Context, id string) (Message, error) {
 		`<t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/>` +
 		// Meeting messages also carry their meeting's details; a plain
 		// message simply has none of these.
-		`<t:FieldURI FieldURI="item:ItemClass"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/>` +
+		`<t:FieldURI FieldURI="item:ItemClass"/><t:FieldURI FieldURI="item:Size"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/>` +
 		`<t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/>` +
 		`<t:FieldURI FieldURI="meeting:AssociatedCalendarItemId"/></t:AdditionalProperties>` +
 		`</m:ItemShape><m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:GetItem>`
@@ -326,11 +335,26 @@ func folderXML(value, fallback string) string {
 	return `<t:FolderId Id="` + escape(value) + `"/>`
 }
 
+// ResponseError is an error Exchange reported in a response message.
+type ResponseError struct {
+	Code string
+	Text string
+}
+
+func (e *ResponseError) Error() string { return "EWS " + e.Code + ": " + e.Text }
+
+// IsFolderNotFound reports whether Exchange said a folder does not exist,
+// as it does for a distinguished folder that a mailbox lacks.
+func IsFolderNotFound(err error) bool {
+	var responseErr *ResponseError
+	return errors.As(err, &responseErr) && responseErr.Code == "ErrorFolderNotFound"
+}
+
 func responseError(class, code, text string) error {
 	if class == "Success" && (code == "" || code == "NoError") {
 		return nil
 	}
-	return fmt.Errorf("EWS %s: %s", code, text)
+	return &ResponseError{Code: code, Text: text}
 }
 
 type ewsMessage struct {
@@ -355,6 +379,7 @@ type ewsMessage struct {
 	IsRead         bool   `xml:"IsRead"`
 	HasAttachments bool   `xml:"HasAttachments"`
 	ItemClass      string `xml:"ItemClass"`
+	Size           int    `xml:"Size"`
 	Start          string `xml:"Start"`
 	End            string `xml:"End"`
 	Location       string `xml:"Location"`
@@ -377,7 +402,7 @@ func convertMessages(items []ewsMessage) []Message {
 		}
 		out = append(out, Message{ID: item.ItemID.ID, ChangeKey: item.ItemID.ChangeKey, Subject: item.Subject, Sender: sender,
 			Received: received, Preview: item.Preview, Body: item.Body.Value, BodyType: item.Body.BodyType,
-			IsRead: item.IsRead, HasAttach: item.HasAttachments,
+			IsRead: item.IsRead, HasAttach: item.HasAttachments, Size: item.Size,
 			Meeting: newMeeting(item.ItemClass, item.Start, item.End, item.Location, item.IsAllDayEvent, item.AssociatedItem.ID)})
 	}
 	return out

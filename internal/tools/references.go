@@ -17,6 +17,9 @@ type searchPhase struct {
 	Folder string
 	// DeletedIn is empty for live items, else deleted_items or recoverable_items.
 	DeletedIn string
+	// Optional phases read a default folder the caller did not name; a
+	// mailbox without that folder skips the phase instead of failing.
+	Optional bool `json:",omitempty"`
 }
 
 // searchPageState is everything a search needs to continue where its last

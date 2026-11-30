@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"example.com/exchange-mcp/internal/ews"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -51,7 +52,7 @@ func (s *server) registerReadTools(mcpServer *mcp.Server) {
 		return nil, out, nil
 	})
 	mcp.AddTool(mcpServer, newTool[GetInput]("exchange_get",
-		"Read one message, event, or contact by ref, including deleted ones. A message returns its body and attachment metadata with attachment_ref values for exchange_download; a meeting invitation, response, or cancellation also returns the meeting's start, end, and location, and an event_ref for its calendar entry. An event returns attendees, recurrence, and for a series master the start times of deleted_occurrences. A contact can include its photo.",
+		"Read one message, event, or contact by ref, including deleted ones. A message returns its body and attachment metadata with attachment_ref values for exchange_download; a meeting invitation, response, or cancellation also returns the meeting's start, end, and location, and an event_ref for its calendar entry. An invitation stored as plain mail with calendar data inside gets its meeting from that data (source icalendar). An event returns attendees, recurrence, and for a series master the start times of deleted_occurrences. A contact can include its photo.",
 		true), func(ctx context.Context, _ *mcp.CallToolRequest, in GetInput) (*mcp.CallToolResult, any, error) {
 		return s.get(ctx, in)
 	})
@@ -88,7 +89,7 @@ func (s *server) get(ctx context.Context, in GetInput) (*mcp.CallToolResult, any
 	out := GetOutput{Account: t.account, Type: t.typ}
 	switch t.typ {
 	case typeMail:
-		message, err := t.client.GetMessage(ctx, t.id)
+		message, err := s.messageWithMeeting(ctx, t)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -142,9 +143,25 @@ func (s *server) get(ctx context.Context, in GetInput) (*mcp.CallToolResult, any
 	return nil, out, nil
 }
 
+// messageWithMeeting reads a message. One that Exchange does not know as a
+// meeting message may still carry an invitation as calendar data, a
+// text/calendar part or an .ics file, whose meeting it then reports.
+func (s *server) messageWithMeeting(ctx context.Context, t target) (ews.Message, error) {
+	message, err := t.client.GetMessage(ctx, t.id)
+	if err != nil || message.Meeting != nil || message.Size > ews.MaxMeetingMIMEBytes {
+		return message, err
+	}
+	// Calendar data is extra; a message whose MIME cannot be read is still
+	// returned.
+	if meeting, err := t.client.MessageMeeting(ctx, t.id); err == nil && meeting != nil {
+		message.Meeting = meeting
+	}
+	return message, nil
+}
+
 // meetingEvent returns the calendar entry a meeting message belongs to.
 func (s *server) meetingEvent(ctx context.Context, mail target) (target, error) {
-	message, err := mail.client.GetMessage(ctx, mail.id)
+	message, err := s.messageWithMeeting(ctx, mail)
 	if err != nil {
 		return target{}, err
 	}
@@ -152,7 +169,7 @@ func (s *server) meetingEvent(ctx context.Context, mail target) (target, error) 
 		return target{}, fmt.Errorf("ref %q names a mail that is not about a meeting; read it without type, or find events with exchange_search type=event", mail.ref)
 	}
 	if message.Meeting.EventID == "" {
-		return target{}, fmt.Errorf("meeting %s %q has no calendar entry; exchange_get without type shows the meeting's start and end", message.Meeting.Kind, mail.ref)
+		return target{}, fmt.Errorf("meeting %s %q has no calendar entry; exchange_get without type shows the meeting's start and end from the mail", message.Meeting.Kind, mail.ref)
 	}
 	return target{client: mail.client, account: mail.account, typ: typeEvent, id: message.Meeting.EventID,
 		ref: s.references.rememberObject("event", mail.account, message.Meeting.EventID)}, nil
