@@ -3,6 +3,7 @@ package ews
 import (
 	"context"
 	"encoding/base64"
+	"encoding/xml"
 	"fmt"
 	"strconv"
 	"strings"
@@ -46,6 +47,53 @@ type Message struct {
 	BodyType  string `json:"body_type,omitempty"`
 	IsRead    bool   `json:"is_read"`
 	HasAttach bool   `json:"has_attachments"`
+	// Meeting is set on meeting invitations, responses, and cancellations.
+	Meeting *Meeting `json:"meeting,omitempty"`
+}
+
+// Meeting kinds, read from a message's item class.
+const (
+	MeetingRequest      = "request"
+	MeetingResponse     = "response"
+	MeetingCancellation = "cancellation"
+	MeetingNotification = "notification"
+)
+
+// Meeting is what a meeting message says about its meeting.
+type Meeting struct {
+	Kind string `json:"kind"`
+	// Response is accepted, tentative, or declined on a response.
+	Response string `json:"response,omitempty"`
+	Start    string `json:"start,omitempty"`
+	End      string `json:"end,omitempty"`
+	Location string `json:"location,omitempty"`
+	IsAllDay bool   `json:"is_all_day,omitempty"`
+	// EventID is the calendar item the message belongs to, when Exchange
+	// knows it.
+	EventID string `json:"-"`
+}
+
+var meetingResponses = map[string]string{"pos": "accepted", "tent": "tentative", "neg": "declined"}
+
+// newMeeting returns the meeting a message describes, or nil when its item
+// class is not a meeting class.
+func newMeeting(itemClass, start, end, location string, allDay bool, eventID string) *Meeting {
+	class := strings.ToLower(itemClass)
+	if !strings.HasPrefix(class, "ipm.schedule.meeting.") {
+		return nil
+	}
+	m := &Meeting{Kind: MeetingNotification, Start: start, End: end, Location: location, IsAllDay: allDay, EventID: eventID}
+	switch rest := strings.TrimPrefix(class, "ipm.schedule.meeting."); {
+	case strings.HasPrefix(rest, "request"):
+		m.Kind = MeetingRequest
+	case strings.HasPrefix(rest, "canceled"):
+		m.Kind = MeetingCancellation
+	case strings.HasPrefix(rest, "resp."):
+		m.Kind = MeetingResponse
+		answer, _, _ := strings.Cut(strings.TrimPrefix(rest, "resp."), ".")
+		m.Response = meetingResponses[answer]
+	}
+	return m
 }
 
 type Folder struct {
@@ -105,7 +153,12 @@ func (c *Client) GetMessage(ctx context.Context, id string) (Message, error) {
 	body := `<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType>` +
 		`<t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:DateTimeReceived"/>` +
 		`<t:FieldURI FieldURI="item:Body"/><t:FieldURI FieldURI="item:HasAttachments"/>` +
-		`<t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/></t:AdditionalProperties>` +
+		`<t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/>` +
+		// Meeting messages also carry their meeting's details; a plain
+		// message simply has none of these.
+		`<t:FieldURI FieldURI="item:ItemClass"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/>` +
+		`<t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/>` +
+		`<t:FieldURI FieldURI="meeting:AssociatedCalendarItemId"/></t:AdditionalProperties>` +
 		`</m:ItemShape><m:ItemIds><t:ItemId Id="` + escape(id) + `"/></m:ItemIds></m:GetItem>`
 	var result getItemEnvelope
 	if err := c.do(ctx, "GetItem", body, &result); err != nil {
@@ -281,7 +334,8 @@ func responseError(class, code, text string) error {
 }
 
 type ewsMessage struct {
-	ItemID struct {
+	XMLName xml.Name
+	ItemID  struct {
 		ID        string `xml:"Id,attr"`
 		ChangeKey string `xml:"ChangeKey,attr"`
 	} `xml:"ItemId"`
@@ -298,8 +352,16 @@ type ewsMessage struct {
 			Address string `xml:"EmailAddress"`
 		} `xml:"Mailbox"`
 	} `xml:"From"`
-	IsRead         bool `xml:"IsRead"`
-	HasAttachments bool `xml:"HasAttachments"`
+	IsRead         bool   `xml:"IsRead"`
+	HasAttachments bool   `xml:"HasAttachments"`
+	ItemClass      string `xml:"ItemClass"`
+	Start          string `xml:"Start"`
+	End            string `xml:"End"`
+	Location       string `xml:"Location"`
+	IsAllDayEvent  bool   `xml:"IsAllDayEvent"`
+	AssociatedItem struct {
+		ID string `xml:"Id,attr"`
+	} `xml:"AssociatedCalendarItemId"`
 }
 
 func convertMessages(items []ewsMessage) []Message {
@@ -315,7 +377,8 @@ func convertMessages(items []ewsMessage) []Message {
 		}
 		out = append(out, Message{ID: item.ItemID.ID, ChangeKey: item.ItemID.ChangeKey, Subject: item.Subject, Sender: sender,
 			Received: received, Preview: item.Preview, Body: item.Body.Value, BodyType: item.Body.BodyType,
-			IsRead: item.IsRead, HasAttach: item.HasAttachments})
+			IsRead: item.IsRead, HasAttach: item.HasAttachments,
+			Meeting: newMeeting(item.ItemClass, item.Start, item.End, item.Location, item.IsAllDayEvent, item.AssociatedItem.ID)})
 	}
 	return out
 }
@@ -349,7 +412,9 @@ type getItemEnvelope struct {
 					MessageText   string `xml:"MessageText"`
 					ResponseCode  string `xml:"ResponseCode"`
 					Items         struct {
-						Messages []ewsMessage `xml:"Message"`
+						// Any element: a meeting invitation comes back as a
+						// MeetingRequest, not a Message.
+						Messages []ewsMessage `xml:",any"`
 					} `xml:"Items"`
 				} `xml:"GetItemResponseMessage"`
 			} `xml:"ResponseMessages"`

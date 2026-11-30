@@ -41,13 +41,16 @@ type FoundItem struct {
 	HasAttach bool
 	Start     string
 	End       string
+	Location  string
+	IsAllDay  bool
 	// CalendarItemType is Single, Occurrence, Exception, or RecurringMaster.
 	CalendarItemType string
 }
 
 // Message converts a mail row to the shape mail search returns.
 func (f FoundItem) Message() Message {
-	return Message{ID: f.ID, Subject: f.Subject, Sender: f.Sender, Received: f.Received, Preview: f.Preview, IsRead: f.IsRead, HasAttach: f.HasAttach}
+	return Message{ID: f.ID, Subject: f.Subject, Sender: f.Sender, Received: f.Received, Preview: f.Preview, IsRead: f.IsRead, HasAttach: f.HasAttach,
+		Meeting: newMeeting(f.ItemClass, f.Start, f.End, f.Location, f.IsAllDay, "")}
 }
 
 type FindItemsOptions struct {
@@ -99,7 +102,8 @@ func (c *Client) FindItems(ctx context.Context, opts FindItemsOptions) ([]FoundI
 		`<t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:ItemClass"/><t:FieldURI FieldURI="item:DateTimeReceived"/>` +
 		`<t:FieldURI FieldURI="item:Preview"/><t:FieldURI FieldURI="item:HasAttachments"/>` +
 		`<t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/>` +
-		`<t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:CalendarItemType"/></t:AdditionalProperties></m:ItemShape>` +
+		`<t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:CalendarItemType"/>` +
+		`<t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/></t:AdditionalProperties></m:ItemShape>` +
 		`<m:IndexedPageItemView MaxEntriesReturned="` + strconv.Itoa(opts.Limit) + `" Offset="` + strconv.Itoa(opts.Offset) + `" BasePoint="Beginning"/>` + restrictionXML +
 		`<m:SortOrder><t:FieldOrder Order="` + sortOrder + `"><t:FieldURI FieldURI="` + sortField + `"/></t:FieldOrder></m:SortOrder>` +
 		`<m:ParentFolderIds>` + folder + `</m:ParentFolderIds>` + queryXML + `</m:FindItem>`
@@ -149,6 +153,8 @@ type foundItemXML struct {
 	HasAttachments   bool   `xml:"HasAttachments"`
 	Start            string `xml:"Start"`
 	End              string `xml:"End"`
+	Location         string `xml:"Location"`
+	IsAllDayEvent    bool   `xml:"IsAllDayEvent"`
 	CalendarItemType string `xml:"CalendarItemType"`
 }
 
@@ -168,7 +174,7 @@ func (x foundItemXML) item() FoundItem {
 	return FoundItem{
 		Kind: kind, ItemClass: x.ItemClass, ID: x.ItemID.ID, Subject: x.Subject, Received: received, Sender: sender,
 		Preview: x.Preview, IsRead: x.IsRead, HasAttach: x.HasAttachments, Start: x.Start, End: x.End,
-		CalendarItemType: x.CalendarItemType,
+		Location: x.Location, IsAllDay: x.IsAllDayEvent, CalendarItemType: x.CalendarItemType,
 	}
 }
 

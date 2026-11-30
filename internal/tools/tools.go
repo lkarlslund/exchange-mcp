@@ -47,6 +47,22 @@ type MailSummary struct {
 	IsRead    bool   `json:"is_read"`
 	HasAttach bool   `json:"has_attachments"`
 	DeletedIn string `json:"deleted_in,omitempty"`
+	// Meeting is set on meeting invitations, responses, and cancellations.
+	Meeting *MeetingSummary `json:"meeting,omitempty"`
+}
+
+// MeetingSummary is the meeting a meeting message is about.
+type MeetingSummary struct {
+	Kind       string `json:"kind" jsonschema:"request, response, cancellation, or notification"`
+	Response   string `json:"response,omitempty" jsonschema:"On a response: accepted, tentative, or declined"`
+	Start      string `json:"start,omitempty"`
+	End        string `json:"end,omitempty"`
+	StartLocal string `json:"start_local,omitempty"`
+	EndLocal   string `json:"end_local,omitempty"`
+	Location   string `json:"location,omitempty"`
+	IsAllDay   bool   `json:"is_all_day,omitempty"`
+	// EventRef names the calendar entry; exchange_get only.
+	EventRef string `json:"event_ref,omitempty"`
 }
 
 type MailMessage struct {
@@ -223,10 +239,10 @@ func (s *server) resolveTarget(account, ref, typ string) (target, error) {
 	if entry, ok := s.references.lookup(ref); ok {
 		found := typeForKind(entry.Kind)
 		if found == "" {
-			return target{}, fmt.Errorf("ref %q names an %s, which this tool does not take", ref, entry.Kind)
+			return target{}, fmt.Errorf("ref %q names %s, which this tool does not take", ref, withArticle(entry.Kind))
 		}
 		if requested != "" && requested != found {
-			return target{}, fmt.Errorf("ref %q names a %s, not a %s", ref, found, requested)
+			return target{}, fmt.Errorf("ref %q names %s, not %s", ref, withArticle(found), withArticle(requested))
 		}
 		if account != "" && account != entry.Account {
 			return target{}, fmt.Errorf("ref %q belongs to account %q, not %q", ref, entry.Account, account)
@@ -248,6 +264,14 @@ func (s *server) resolveTarget(account, ref, typ string) (target, error) {
 		return target{}, err
 	}
 	return target{client: client, account: resolvedAccount, typ: requested, id: ref, ref: s.references.rememberObject(referenceKinds[requested], resolvedAccount, ref)}, nil
+}
+
+// withArticle puts a or an before a word.
+func withArticle(word string) string {
+	if word != "" && strings.ContainsRune("aeiou", rune(word[0])) {
+		return "an " + word
+	}
+	return "a " + word
 }
 
 // isReference reports whether a value has the shape of a reference this
@@ -299,10 +323,17 @@ func resolveFolderReference(references *referenceStore, account, folder string) 
 }
 
 func summarizeMessage(references *referenceStore, account string, message ews.Message, deletedIn string) MailSummary {
-	return MailSummary{
+	summary := MailSummary{
 		Reference: references.rememberObject("message", account, message.ID), Subject: message.Subject, Sender: message.Sender, Received: message.Received,
 		Preview: truncateRunes(strings.TrimSpace(message.Preview), 160), IsRead: message.IsRead, HasAttach: message.HasAttach, DeletedIn: deletedIn,
 	}
+	if m := message.Meeting; m != nil {
+		summary.Meeting = &MeetingSummary{Kind: m.Kind, Response: m.Response, Start: m.Start, End: m.End, Location: m.Location, IsAllDay: m.IsAllDay}
+		if m.EventID != "" {
+			summary.Meeting.EventRef = references.rememberObject("event", account, m.EventID)
+		}
+	}
+	return summary
 }
 
 func summarizeFolders(references *referenceStore, account string, folders []ews.Folder) []MailFolderSummary {

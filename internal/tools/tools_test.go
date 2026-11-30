@@ -379,3 +379,21 @@ func TestSendRefusesInconsistentModes(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeMessageCarriesMeeting(t *testing.T) {
+	references := newReferenceStore()
+	got := summarizeMessage(references, "work", ews.Message{ID: "id", Subject: "Planning",
+		Meeting: &ews.Meeting{Kind: ews.MeetingRequest, Start: "2026-01-12T09:00:00Z", End: "2026-01-12T10:00:00Z", EventID: "event-id"}}, "")
+	if got.Meeting == nil || got.Meeting.Kind != "request" || got.Meeting.Start != "2026-01-12T09:00:00Z" || !strings.HasPrefix(got.Meeting.EventRef, "evt_") {
+		t.Fatalf("meeting = %+v", got.Meeting)
+	}
+	if id, err := references.resolveObject("event", "work", got.Meeting.EventRef); err != nil || id != "event-id" {
+		t.Fatalf("event_ref resolves to %q, %v", id, err)
+	}
+}
+
+func TestWithArticle(t *testing.T) {
+	if withArticle("event") != "an event" || withArticle("mail") != "a mail" {
+		t.Fatal(withArticle("event"), withArticle("mail"))
+	}
+}

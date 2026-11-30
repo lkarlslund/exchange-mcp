@@ -12,8 +12,8 @@ import (
 type GetInput struct {
 	Account      string `json:"account,omitempty" jsonschema:"Configured account name; defaults to the account the ref came from, else the default account"`
 	Ref          string `json:"ref" jsonschema:"ref of a message, event, or contact from a search or an earlier call; a raw EWS item ID also works together with type"`
-	Type         string `json:"type,omitempty" jsonschema:"Only needed with a raw EWS ID: mail (default), event, or contact. A ref already knows its type"`
-	Timezone     string `json:"timezone,omitempty" jsonschema:"event only: IANA timezone such as Europe/Copenhagen; the event also reports start_local and end_local in it"`
+	Type         string `json:"type,omitempty" jsonschema:"Only needed with a raw EWS ID: mail (default), event, or contact. A ref already knows its type; type=event on a meeting invitation's ref reads the calendar entry it belongs to"`
+	Timezone     string `json:"timezone,omitempty" jsonschema:"event or meeting message: IANA timezone such as Europe/Copenhagen; the event or meeting also reports start_local and end_local in it"`
 	IncludePhoto bool   `json:"include_photo,omitempty" jsonschema:"contact only: also return the contact's photo as an image"`
 }
 
@@ -51,7 +51,7 @@ func (s *server) registerReadTools(mcpServer *mcp.Server) {
 		return nil, out, nil
 	})
 	mcp.AddTool(mcpServer, newTool[GetInput]("exchange_get",
-		"Read one message, event, or contact by ref, including deleted ones. A message returns its body and attachment metadata with attachment_ref values for exchange_download. An event returns attendees, recurrence, and for a series master the start times of deleted_occurrences. A contact can include its photo.",
+		"Read one message, event, or contact by ref, including deleted ones. A message returns its body and attachment metadata with attachment_ref values for exchange_download; a meeting invitation, response, or cancellation also returns the meeting's start, end, and location, and an event_ref for its calendar entry. An event returns attendees, recurrence, and for a series master the start times of deleted_occurrences. A contact can include its photo.",
 		true), func(ctx context.Context, _ *mcp.CallToolRequest, in GetInput) (*mcp.CallToolResult, any, error) {
 		return s.get(ctx, in)
 	})
@@ -69,10 +69,18 @@ func (s *server) registerReadTools(mcpServer *mcp.Server) {
 func (s *server) get(ctx context.Context, in GetInput) (*mcp.CallToolResult, any, error) {
 	t, err := s.resolveTarget(in.Account, in.Ref, in.Type)
 	if err != nil {
-		return nil, nil, err
+		// A meeting message asked for as an event leads to its calendar entry.
+		if wanted, _ := itemType(in.Type); wanted == typeEvent && in.Type != "" {
+			if mail, mailErr := s.resolveTarget(in.Account, in.Ref, typeMail); mailErr == nil {
+				t, err = s.meetingEvent(ctx, mail)
+			}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	if in.Timezone != "" && t.typ != typeEvent {
-		return nil, nil, fmt.Errorf("timezone is only used for events, and ref %q is a %s", in.Ref, t.typ)
+	if in.Timezone != "" && t.typ != typeEvent && t.typ != typeMail {
+		return nil, nil, fmt.Errorf("timezone is only used for events and meeting messages, and ref %q is a %s", in.Ref, t.typ)
 	}
 	if in.IncludePhoto && t.typ != typeContact {
 		return nil, nil, fmt.Errorf("include_photo is only used for contacts, and ref %q is a %s", in.Ref, t.typ)
@@ -85,6 +93,13 @@ func (s *server) get(ctx context.Context, in GetInput) (*mcp.CallToolResult, any
 			return nil, nil, err
 		}
 		detailed := MailMessage{MailSummary: summarizeMessage(s.references, t.account, message, ""), Body: message.Body, BodyType: message.BodyType}
+		if meeting := detailed.Meeting; meeting != nil && in.Timezone != "" {
+			location, err := loadTimezone(in.Timezone)
+			if err != nil {
+				return nil, nil, err
+			}
+			meeting.StartLocal, meeting.EndLocal = localTime(meeting.Start, location), localTime(meeting.End, location)
+		}
 		if message.HasAttach {
 			attachments, err := t.client.ListAttachments(ctx, t.id)
 			if err != nil {
@@ -125,6 +140,22 @@ func (s *server) get(ctx context.Context, in GetInput) (*mcp.CallToolResult, any
 		return nil, nil, fmt.Errorf("exchange_get reads messages, events, and contacts; list %ss with exchange_search type=%s", t.typ, t.typ)
 	}
 	return nil, out, nil
+}
+
+// meetingEvent returns the calendar entry a meeting message belongs to.
+func (s *server) meetingEvent(ctx context.Context, mail target) (target, error) {
+	message, err := mail.client.GetMessage(ctx, mail.id)
+	if err != nil {
+		return target{}, err
+	}
+	if message.Meeting == nil {
+		return target{}, fmt.Errorf("ref %q names a mail that is not about a meeting; read it without type, or find events with exchange_search type=event", mail.ref)
+	}
+	if message.Meeting.EventID == "" {
+		return target{}, fmt.Errorf("meeting %s %q has no calendar entry; exchange_get without type shows the meeting's start and end", message.Meeting.Kind, mail.ref)
+	}
+	return target{client: mail.client, account: mail.account, typ: typeEvent, id: message.Meeting.EventID,
+		ref: s.references.rememberObject("event", mail.account, message.Meeting.EventID)}, nil
 }
 
 func (s *server) download(ctx context.Context, in DownloadInput) (DownloadOutput, error) {
