@@ -27,6 +27,45 @@ type ContactFields struct {
 	HomePhone     *string `json:"home_phone,omitempty" jsonschema:"contact: home phone"`
 	Notes         *string `json:"notes,omitempty" jsonschema:"contact: notes, stored as the contact's body"`
 	Birthday      *string `json:"birthday,omitempty" jsonschema:"contact: birthday as an ISO 8601 date or timestamp"`
+	// Addresses are patched part by part.
+	BusinessAddress *AddressFields `json:"business_address,omitempty" jsonschema:"contact: business postal address. Only the parts given change; an empty string clears a part, and clearing every part removes the address"`
+	HomeAddress     *AddressFields `json:"home_address,omitempty" jsonschema:"contact: home postal address. Only the parts given change; an empty string clears a part, and clearing every part removes the address"`
+	OtherAddress    *AddressFields `json:"other_address,omitempty" jsonschema:"contact: other postal address. Only the parts given change; an empty string clears a part, and clearing every part removes the address"`
+}
+
+// AddressFields are the parts of a postal address.
+type AddressFields struct {
+	Street     *string `json:"street,omitempty" jsonschema:"street and house number; may contain line breaks"`
+	City       *string `json:"city,omitempty"`
+	State      *string `json:"state,omitempty" jsonschema:"state, province, or region"`
+	PostalCode *string `json:"postal_code,omitempty"`
+	Country    *string `json:"country,omitempty" jsonschema:"country or region"`
+}
+
+// apply overlays the supplied parts on an address and reports the changed
+// fields, named like business_address.city.
+func (f *AddressFields) apply(prefix string, address **ews.PostalAddress) []string {
+	if f == nil {
+		return nil
+	}
+	if *address == nil {
+		*address = &ews.PostalAddress{}
+	}
+	var changed []string
+	for _, part := range []struct {
+		name   string
+		value  *string
+		target *string
+	}{
+		{"street", f.Street, &(*address).Street}, {"city", f.City, &(*address).City}, {"state", f.State, &(*address).State},
+		{"postal_code", f.PostalCode, &(*address).PostalCode}, {"country", f.Country, &(*address).Country},
+	} {
+		if part.value != nil {
+			*part.target = *part.value
+			changed = append(changed, prefix+"."+part.name)
+		}
+	}
+	return changed
 }
 
 // apply overlays the supplied fields on a contact and reports their names.
@@ -52,6 +91,9 @@ func (f ContactFields) apply(contact *ews.Contact) []string {
 	set("home_phone", f.HomePhone, &contact.HomePhone)
 	set("notes", f.Notes, &contact.Notes)
 	set("birthday", f.Birthday, &contact.Birthday)
+	changed = append(changed, f.BusinessAddress.apply("business_address", &contact.BusinessAddress)...)
+	changed = append(changed, f.HomeAddress.apply("home_address", &contact.HomeAddress)...)
+	changed = append(changed, f.OtherAddress.apply("other_address", &contact.OtherAddress)...)
 	return changed
 }
 

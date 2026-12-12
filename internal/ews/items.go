@@ -299,6 +299,11 @@ func (q EventQuery) Matches(event CalendarEvent) bool {
 // occurs, ignoring case, in a contact's names, company, or email addresses.
 func ContactMatches(contact Contact, query string) bool {
 	fields := []string{contact.DisplayName, contact.GivenName, contact.Surname, contact.Company, contact.Email, contact.Email2, contact.Email3}
+	for _, address := range []*PostalAddress{contact.BusinessAddress, contact.HomeAddress, contact.OtherAddress} {
+		if address != nil {
+			fields = append(fields, address.Street, address.City, address.PostalCode)
+		}
+	}
 	for term := range strings.FieldsSeq(query) {
 		if !containsAnyFold(fields, strings.ToLower(term)) {
 			return false

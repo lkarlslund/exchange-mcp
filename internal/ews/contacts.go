@@ -42,6 +42,45 @@ type Contact struct {
 	Notes         string `json:"notes,omitempty"`
 	Birthday      string `json:"birthday,omitempty"`
 	HasPicture    bool   `json:"has_picture"`
+	// Postal addresses; nil when the contact has none of that kind.
+	BusinessAddress *PostalAddress `json:"business_address,omitempty"`
+	HomeAddress     *PostalAddress `json:"home_address,omitempty"`
+	OtherAddress    *PostalAddress `json:"other_address,omitempty"`
+}
+
+// PostalAddress is one of a contact's physical addresses.
+type PostalAddress struct {
+	Street     string `json:"street,omitempty"`
+	City       string `json:"city,omitempty"`
+	State      string `json:"state,omitempty"`
+	PostalCode string `json:"postal_code,omitempty"`
+	Country    string `json:"country,omitempty"`
+}
+
+func (a *PostalAddress) empty() bool { return a == nil || *a == PostalAddress{} }
+
+// addressKinds are a contact's address slots: the JSON field name, the EWS
+// entry key, and the address in a contact.
+var addressKinds = []struct {
+	field, key string
+	of         func(*Contact) **PostalAddress
+}{
+	{"business_address", "Business", func(x *Contact) **PostalAddress { return &x.BusinessAddress }},
+	{"home_address", "Home", func(x *Contact) **PostalAddress { return &x.HomeAddress }},
+	{"other_address", "Other", func(x *Contact) **PostalAddress { return &x.OtherAddress }},
+}
+
+// addressParts are the parts of an address in EWS schema order: the JSON
+// name, the EWS element, and the part in an address.
+var addressParts = []struct {
+	field, element string
+	of             func(*PostalAddress) *string
+}{
+	{"street", "Street", func(a *PostalAddress) *string { return &a.Street }},
+	{"city", "City", func(a *PostalAddress) *string { return &a.City }},
+	{"state", "State", func(a *PostalAddress) *string { return &a.State }},
+	{"country", "CountryOrRegion", func(a *PostalAddress) *string { return &a.Country }},
+	{"postal_code", "PostalCode", func(a *PostalAddress) *string { return &a.PostalCode }},
 }
 
 // SearchContacts reads one page of the default contacts folder, filtered by
@@ -116,25 +155,46 @@ func (c *Client) CreateContact(ctx context.Context, x Contact) (string, error) {
 
 // contactFields maps the field names UpdateContact takes to how EWS
 // addresses them. Notes are the item body: contacts:Notes is read-only.
-var contactFields = map[string]struct {
+type contactField struct {
 	uri, element, index, container string
-	value                          func(Contact) string
-}{
-	"display_name":   {uri: "contacts:DisplayName", element: "DisplayName", value: func(x Contact) string { return x.DisplayName }},
-	"given_name":     {uri: "contacts:GivenName", element: "GivenName", value: func(x Contact) string { return x.GivenName }},
-	"surname":        {uri: "contacts:Surname", element: "Surname", value: func(x Contact) string { return x.Surname }},
-	"company":        {uri: "contacts:CompanyName", element: "CompanyName", value: func(x Contact) string { return x.Company }},
-	"job_title":      {uri: "contacts:JobTitle", element: "JobTitle", value: func(x Contact) string { return x.JobTitle }},
-	"department":     {uri: "contacts:Department", element: "Department", value: func(x Contact) string { return x.Department }},
-	"birthday":       {uri: "contacts:Birthday", element: "Birthday", value: func(x Contact) string { return x.Birthday }},
-	"notes":          {uri: "item:Body", element: "Body", value: func(x Contact) string { return x.Notes }},
-	"email":          {uri: "contacts:EmailAddress", index: "EmailAddress1", container: "EmailAddresses", value: func(x Contact) string { return x.Email }},
-	"email_2":        {uri: "contacts:EmailAddress", index: "EmailAddress2", container: "EmailAddresses", value: func(x Contact) string { return x.Email2 }},
-	"email_3":        {uri: "contacts:EmailAddress", index: "EmailAddress3", container: "EmailAddresses", value: func(x Contact) string { return x.Email3 }},
-	"business_phone": {uri: "contacts:PhoneNumber", index: "BusinessPhone", container: "PhoneNumbers", value: func(x Contact) string { return x.BusinessPhone }},
-	"mobile_phone":   {uri: "contacts:PhoneNumber", index: "MobilePhone", container: "PhoneNumbers", value: func(x Contact) string { return x.MobilePhone }},
-	"home_phone":     {uri: "contacts:PhoneNumber", index: "HomePhone", container: "PhoneNumbers", value: func(x Contact) string { return x.HomePhone }},
+	// part is the element inside an indexed entry, for address parts.
+	part  string
+	value func(Contact) string
 }
+
+var contactFields = func() map[string]contactField {
+	fields := map[string]contactField{
+		"display_name":   {uri: "contacts:DisplayName", element: "DisplayName", value: func(x Contact) string { return x.DisplayName }},
+		"given_name":     {uri: "contacts:GivenName", element: "GivenName", value: func(x Contact) string { return x.GivenName }},
+		"surname":        {uri: "contacts:Surname", element: "Surname", value: func(x Contact) string { return x.Surname }},
+		"company":        {uri: "contacts:CompanyName", element: "CompanyName", value: func(x Contact) string { return x.Company }},
+		"job_title":      {uri: "contacts:JobTitle", element: "JobTitle", value: func(x Contact) string { return x.JobTitle }},
+		"department":     {uri: "contacts:Department", element: "Department", value: func(x Contact) string { return x.Department }},
+		"birthday":       {uri: "contacts:Birthday", element: "Birthday", value: func(x Contact) string { return x.Birthday }},
+		"notes":          {uri: "item:Body", element: "Body", value: func(x Contact) string { return x.Notes }},
+		"email":          {uri: "contacts:EmailAddress", index: "EmailAddress1", container: "EmailAddresses", value: func(x Contact) string { return x.Email }},
+		"email_2":        {uri: "contacts:EmailAddress", index: "EmailAddress2", container: "EmailAddresses", value: func(x Contact) string { return x.Email2 }},
+		"email_3":        {uri: "contacts:EmailAddress", index: "EmailAddress3", container: "EmailAddresses", value: func(x Contact) string { return x.Email3 }},
+		"business_phone": {uri: "contacts:PhoneNumber", index: "BusinessPhone", container: "PhoneNumbers", value: func(x Contact) string { return x.BusinessPhone }},
+		"mobile_phone":   {uri: "contacts:PhoneNumber", index: "MobilePhone", container: "PhoneNumbers", value: func(x Contact) string { return x.MobilePhone }},
+		"home_phone":     {uri: "contacts:PhoneNumber", index: "HomePhone", container: "PhoneNumbers", value: func(x Contact) string { return x.HomePhone }},
+	}
+	// Address parts are fields of their own, such as home_address.city.
+	for _, kind := range addressKinds {
+		for _, part := range addressParts {
+			fields[kind.field+"."+part.field] = contactField{
+				uri: "contacts:PhysicalAddress:" + part.element, index: kind.key, container: "PhysicalAddresses", part: part.element,
+				value: func(x Contact) string {
+					if address := *kind.of(&x); address != nil {
+						return *part.of(address)
+					}
+					return ""
+				},
+			}
+		}
+	}
+	return fields
+}()
 
 // contactUpdateXML writes the updates for the named fields. An empty value
 // clears the field: Exchange refuses an empty date or address, so those are
@@ -152,6 +212,9 @@ func contactUpdateXML(x Contact, fields []string) (string, error) {
 			b.WriteString(`<t:SetItemField><t:FieldURI FieldURI="item:Body"/><t:Contact><t:Body BodyType="Text">` + escape(value) + `</t:Body></t:Contact></t:SetItemField>`)
 		case field.index != "" && value == "":
 			b.WriteString(`<t:DeleteItemField><t:IndexedFieldURI FieldURI="` + field.uri + `" FieldIndex="` + field.index + `"/></t:DeleteItemField>`)
+		case field.part != "":
+			b.WriteString(`<t:SetItemField><t:IndexedFieldURI FieldURI="` + field.uri + `" FieldIndex="` + field.index + `"/><t:Contact><t:` + field.container +
+				`><t:Entry Key="` + field.index + `"><t:` + field.part + `>` + escape(value) + `</t:` + field.part + `></t:Entry></t:` + field.container + `></t:Contact></t:SetItemField>`)
 		case field.index != "":
 			b.WriteString(indexedContactUpdate(field.uri, field.index, field.container, "Entry", value))
 		case value == "":
@@ -337,10 +400,32 @@ func contactFieldsXML(x Contact) string {
 	}
 	return body + `<t:DisplayName>` + escape(x.DisplayName) + `</t:DisplayName>` + optionalContactElement("GivenName", x.GivenName) +
 		optionalContactElement("CompanyName", x.Company) + contactEntriesXML("EmailAddresses", map[string]string{"EmailAddress1": x.Email, "EmailAddress2": x.Email2, "EmailAddress3": x.Email3}) +
-		contactEntriesXML("PhoneNumbers", map[string]string{"BusinessPhone": x.BusinessPhone, "HomePhone": x.HomePhone, "MobilePhone": x.MobilePhone}) +
+		physicalAddressesXML(x) + contactEntriesXML("PhoneNumbers", map[string]string{"BusinessPhone": x.BusinessPhone, "HomePhone": x.HomePhone, "MobilePhone": x.MobilePhone}) +
 		optionalContactElement("Birthday", x.Birthday) + optionalContactElement("Department", x.Department) +
 		optionalContactElement("JobTitle", x.JobTitle) + optionalContactElement("Surname", x.Surname)
 }
+
+// physicalAddressesXML writes a new contact's addresses, one entry per
+// address that has any part.
+func physicalAddressesXML(x Contact) string {
+	var b strings.Builder
+	for _, kind := range addressKinds {
+		address := *kind.of(&x)
+		if address.empty() {
+			continue
+		}
+		b.WriteString(`<t:Entry Key="` + kind.key + `">`)
+		for _, part := range addressParts {
+			b.WriteString(optionalContactElement(part.element, *part.of(address)))
+		}
+		b.WriteString(`</t:Entry>`)
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return `<t:PhysicalAddresses>` + b.String() + `</t:PhysicalAddresses>`
+}
+
 func optionalContactElement(name, value string) string {
 	if value == "" {
 		return ""
@@ -399,6 +484,14 @@ type contactXML struct {
 		Key   string `xml:"Key,attr"`
 		Value string `xml:",chardata"`
 	} `xml:"PhoneNumbers>Entry"`
+	Addresses []struct {
+		Key        string `xml:"Key,attr"`
+		Street     string `xml:"Street"`
+		City       string `xml:"City"`
+		State      string `xml:"State"`
+		Country    string `xml:"CountryOrRegion"`
+		PostalCode string `xml:"PostalCode"`
+	} `xml:"PhysicalAddresses>Entry"`
 }
 
 func convertContacts(items []contactXML) []Contact {
@@ -414,6 +507,14 @@ func convertContacts(items []contactXML) []Contact {
 			}
 			if e.Key == "EmailAddress3" {
 				c.Email3 = e.Value
+			}
+		}
+		for _, a := range x.Addresses {
+			address := &PostalAddress{Street: a.Street, City: a.City, State: a.State, PostalCode: a.PostalCode, Country: a.Country}
+			for _, kind := range addressKinds {
+				if kind.key == a.Key && !address.empty() {
+					*kind.of(&c) = address
+				}
 			}
 		}
 		for _, p := range x.Phones {

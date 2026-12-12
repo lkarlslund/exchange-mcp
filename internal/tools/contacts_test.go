@@ -42,3 +42,21 @@ func TestReadContactPhotoRequiresAbsoluteBoundedPath(t *testing.T) {
 		t.Fatalf("readContactPhoto(too large) error = %v, want size error", err)
 	}
 }
+
+func TestContactFieldsPatchAddressParts(t *testing.T) {
+	city, empty := "Aarhus C", ""
+	contact := ews.Contact{HomeAddress: &ews.PostalAddress{Street: "Eksempelvej 1", City: "Old Town", PostalCode: "8000"}}
+	changed := ContactFields{HomeAddress: &AddressFields{City: &city, Street: &empty}}.apply(&contact)
+	if strings.Join(changed, ",") != "home_address.street,home_address.city" {
+		t.Fatalf("changed = %v", changed)
+	}
+	if *contact.HomeAddress != (ews.PostalAddress{City: "Aarhus C", PostalCode: "8000"}) {
+		t.Fatalf("home address = %+v", contact.HomeAddress)
+	}
+	if contact.BusinessAddress != nil {
+		t.Fatal("an address that was not supplied was created")
+	}
+	if (ContactFields{OtherAddress: &AddressFields{}}).supplied() {
+		t.Fatal("an address without parts counts as supplied")
+	}
+}
