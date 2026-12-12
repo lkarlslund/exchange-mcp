@@ -212,6 +212,9 @@ func (s *server) itemLocation(ctx context.Context, t target) (string, error) {
 	}
 	for _, phase := range deletedPhases {
 		id, err := s.folderID(ctx, t, phase.Folder)
+		if ews.IsFolderNotFound(err) {
+			continue // a mailbox without this folder holds nothing in it
+		}
 		if err != nil {
 			return "", err
 		}

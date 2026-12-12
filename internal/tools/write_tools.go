@@ -104,7 +104,7 @@ func (s *server) registerWriteTools(mcpServer *mcp.Server) {
 			return wrap(s.create(ctx, in))
 		})
 		mcp.AddTool(mcpServer, newTool[UpdateInput]("exchange_update",
-			"Change a message, event, contact, or folder by ref ("+scopes+" are writable here). update is a patch: only the supplied fields change, and the rest are kept. mail: is_read. event: event fields, returning the stored event; attendees are notified unless send_meeting_updates is false. contact: contact fields, photo_path, or remove_photo. folder: name renames it."+mutationWarning,
+			"Change a message, event, contact, or folder by ref ("+scopes+" are writable here). update is a patch: only the supplied fields change, and the rest are kept. mail: is_read. event: event fields, returning the stored event; attendees are notified unless send_meeting_updates is false. contact: contact fields, where an empty string \"\" clears that field (all but display_name), photo_path, or remove_photo. folder: name renames it."+mutationWarning,
 			false), func(ctx context.Context, _ *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, any, error) {
 			return wrap(s.update(ctx, in))
 		})
